@@ -18,6 +18,8 @@ export function createAuth(db: Db) {
     baseURL: env.BETTER_AUTH_URL,
     secret: env.BETTER_AUTH_SECRET,
     database: drizzleAdapter(db, { provider: "pg", schema }),
+    // The design forbids raw IP storage. Without this, sessions store the client IP.
+    advanced: { ipAddress: { disableIpTracking: true } },
     socialProviders: {
       google: {
         clientId: env.GOOGLE_CLIENT_ID,

@@ -1,7 +1,9 @@
 import { headers } from "next/headers";
+import Image from "next/image";
 import Link from "next/link";
 import { Suspense } from "react";
 import { getAuth } from "@/server/auth/auth";
+import logoMark from "./logo-mark.png";
 import { SearchBox } from "./search-box";
 import { UserMenu } from "./user-menu";
 
@@ -24,8 +26,15 @@ export async function Header() {
       <div className="mx-auto flex h-16 max-w-(--container-page) items-center gap-4 px-4 sm:px-6">
         <Link
           href="/"
-          className="rounded-md text-lg font-semibold tracking-tight outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+          className="flex items-center gap-2 rounded-md text-lg font-semibold tracking-tight outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
         >
+          <Image
+            src={logoMark}
+            alt=""
+            width={32}
+            height={32}
+            className="rounded-md"
+          />
           Polyshelf
         </Link>
         <div className="hidden max-w-xl flex-1 sm:block">

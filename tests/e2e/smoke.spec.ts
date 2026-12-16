@@ -5,3 +5,17 @@ test("home page loads in dark theme", async ({ page }) => {
   await expect(page.getByRole("heading", { name: "Polyshelf" })).toBeVisible();
   await expect(page.locator("html")).toHaveClass(/dark/);
 });
+
+for (const [path, title] of [
+  ["/privacy", "Privacy Policy"],
+  ["/terms", "Terms of Service"],
+] as const) {
+  test(`${path} shows the legal page`, async ({ page }) => {
+    await page.goto("/");
+    await page.getByRole("link", { name: title.split(" ")[0] }).click();
+    await expect(page).toHaveURL(path);
+    await expect(
+      page.getByRole("heading", { level: 1, name: title }),
+    ).toBeVisible();
+  });
+}

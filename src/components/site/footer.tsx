@@ -18,6 +18,12 @@ export function Footer() {
           >
             API
           </Link>
+          <Link href="/privacy" className="rounded-sm hover:text-foreground">
+            Privacy
+          </Link>
+          <Link href="/terms" className="rounded-sm hover:text-foreground">
+            Terms
+          </Link>
         </nav>
       </div>
     </footer>
