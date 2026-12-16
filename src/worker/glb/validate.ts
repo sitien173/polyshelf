@@ -130,13 +130,16 @@ export async function validateGlb(
       {
         externalResourceFunction: () =>
           Promise.reject(new Error("External resources are not allowed")),
-        maxIssues: 100,
+        // 0 means no limit. A limit counts infos and hints too, and a truncated
+        // report has no info block, so a valid file loses its vertex count.
+        maxIssues: 0,
       },
     );
   } catch (error) {
     return fail(`The validator could not read the file: ${String(error)}`);
   }
 
+  if (!result.info) return fail("The validator returned no model statistics");
   const reasons: string[] = [];
   const vertices = result.info.totalVertexCount ?? 0;
   const report: GlbReport = {

@@ -6,6 +6,26 @@ const fixture = (name: string) =>
   readFileSync(new URL(`../fixtures/${name}`, import.meta.url));
 const limits = { maxTextureSize: 8192, maxVertices: 5_000_000 };
 
+/** Rebuilds a GLB with a changed JSON chunk and the same BIN chunk. */
+function withJson(
+  glb: Buffer,
+  change: (json: Record<string, unknown[]>) => void,
+) {
+  const jsonLength = glb.readUInt32LE(12);
+  const json = JSON.parse(glb.subarray(20, 20 + jsonLength).toString("utf8"));
+  change(json);
+  let text = Buffer.from(JSON.stringify(json));
+  text = Buffer.concat([text, Buffer.alloc((4 - (text.length % 4)) % 4, 0x20)]);
+  const rest = glb.subarray(20 + jsonLength);
+  const header = Buffer.alloc(20);
+  header.writeUInt32LE(0x46546c67, 0);
+  header.writeUInt32LE(2, 4);
+  header.writeUInt32LE(20 + text.length + rest.length, 8);
+  header.writeUInt32LE(text.length, 12);
+  header.writeUInt32LE(0x4e4f534a, 16);
+  return Buffer.concat([header, text, rest]);
+}
+
 describe("validateGlb", () => {
   it.each(["cube.glb", "chair.glb"])("accepts %s", async (name) => {
     const result = await validateGlb(fixture(name), limits);
@@ -22,6 +42,20 @@ describe("validateGlb", () => {
     const result = await validateGlb(slice, limits);
     expect(result.report.reasons).toEqual([]);
     expect(result.ok).toBe(true);
+  });
+
+  it("accepts a valid GLB with more than 100 info issues", async () => {
+    // Real exports often have many unused objects. Each one is an info issue.
+    const glb = withJson(fixture("cube.glb"), (json) => {
+      json.materials = [
+        ...(json.materials ?? []),
+        ...Array.from({ length: 150 }, (_, i) => ({ name: `unused-${i}` })),
+      ];
+    });
+    const result = await validateGlb(glb, limits);
+    expect(result.report.reasons).toEqual([]);
+    expect(result.ok).toBe(true);
+    expect(result.report.vertices).toBeGreaterThan(0);
   });
 
   it("rejects an external uri with a reason", async () => {
