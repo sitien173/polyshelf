@@ -1,4 +1,4 @@
-# Model Library
+# Polyshelf
 
 A self-hosted library for 3D models. It has a web UI, a REST API at `/api/v1`, and an MCP server at `/api/mcp`. Users sign in with Google. Search combines keyword search with semantic search.
 
@@ -109,7 +109,7 @@ The MCP server uses Streamable HTTP at `https://<APP_DOMAIN>/api/mcp`. It accept
    ```json
    {
      "mcpServers": {
-       "model-library": {
+       "polyshelf": {
          "type": "http",
          "url": "https://library.example.com/api/mcp",
          "headers": { "Authorization": "Bearer <YOUR_API_KEY>" }

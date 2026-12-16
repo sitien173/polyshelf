@@ -4,7 +4,7 @@ export function Footer() {
   return (
     <footer className="mt-16 border-t">
       <div className="mx-auto flex max-w-(--container-page) flex-wrap items-center justify-between gap-3 px-4 py-8 text-sm text-muted-foreground sm:px-6">
-        <p>Model Library. A self-hosted collection of 3D models.</p>
+        <p>Polyshelf. A self-hosted collection of 3D models.</p>
         <nav aria-label="Footer" className="flex gap-4">
           <Link href="/" className="rounded-sm hover:text-foreground">
             Home

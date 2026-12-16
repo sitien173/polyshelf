@@ -20,7 +20,7 @@ services:
 
   app:
     build: .
-    image: model-library:latest
+    image: polyshelf:latest
     restart: unless-stopped
     command: ["sh", "scripts/start-app.sh"]
     env_file:
@@ -49,7 +49,7 @@ services:
 
   worker:
     build: .
-    image: model-library:latest
+    image: polyshelf:latest
     restart: unless-stopped
     command: ["pnpm", "worker"]
     env_file:

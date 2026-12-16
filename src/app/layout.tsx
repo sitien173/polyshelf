@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: { default: "Model Library", template: "%s | Model Library" },
+  title: { default: "Polyshelf", template: "%s | Polyshelf" },
   description: "Self-hosted 3D model library",
 };
 

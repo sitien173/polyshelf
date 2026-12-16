@@ -44,7 +44,7 @@ function errorResult(err: unknown) {
 
 /** Builds a server for one request. The actor is fixed for the life of the server. */
 export function createMcpServer(ctx: McpCtx): McpServer {
-  const server = new McpServer({ name: "model-library", version: "1.0.0" });
+  const server = new McpServer({ name: "polyshelf", version: "1.0.0" });
   const define: DefineTool = (name, description, schema, run) => {
     server.registerTool(
       name,

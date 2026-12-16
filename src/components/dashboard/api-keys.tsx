@@ -90,7 +90,7 @@ export function ApiKeys({ keys, mcpUrl }: { keys: KeyRow[]; mcpUrl: string }) {
   const config = JSON.stringify(
     {
       mcpServers: {
-        "model-library": {
+        polyshelf: {
           type: "http",
           url: mcpUrl,
           headers: { Authorization: "Bearer <YOUR_API_KEY>" },

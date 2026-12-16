@@ -33,8 +33,7 @@ export default async function HomePage({
     <div className="flex flex-col gap-14">
       <section className="flex flex-col items-center gap-6 py-10 text-center">
         <h1 className="max-w-3xl text-4xl font-semibold tracking-tight text-balance sm:text-5xl">
-          <span className="sr-only">Model Library: </span>Find the 3D model you
-          need
+          <span className="sr-only">Polyshelf: </span>Find the 3D model you need
         </h1>
         <p className="max-w-xl text-muted-foreground">
           Search the library by what a model looks like, then download it.

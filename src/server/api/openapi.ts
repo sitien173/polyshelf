@@ -265,7 +265,7 @@ export function buildOpenApi(): object {
   }
   return {
     openapi: "3.1.0",
-    info: { title: "Model Library REST API", version: "1.0.0" },
+    info: { title: "Polyshelf REST API", version: "1.0.0" },
     servers: [{ url: "/api/v1" }],
     paths,
     components: {

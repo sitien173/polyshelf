@@ -26,7 +26,7 @@ export async function Header() {
           href="/"
           className="rounded-md text-lg font-semibold tracking-tight outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
         >
-          Model Library
+          Polyshelf
         </Link>
         <div className="hidden max-w-xl flex-1 sm:block">
           <SearchBox />
