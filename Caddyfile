@@ -1,0 +1,19 @@
+{$APP_DOMAIN} {
+	encode zstd gzip
+	reverse_proxy app:3000 {
+		# Replace any client-supplied value. The app hashes the first entry.
+		header_up X-Forwarded-For {remote_host}
+	}
+}
+
+# Browsers send uploads straight to SeaweedFS with presigned URLs.
+# The body limit must stay above MAX_GLB_BYTES and MAX_EXTRA_FILE_BYTES (209715200 bytes by default).
+{$FILES_DOMAIN} {
+	request_body {
+		max_size 256MB
+	}
+	header X-Content-Type-Options nosniff
+	reverse_proxy seaweedfs:8333 {
+		header_up X-Forwarded-For {remote_host}
+	}
+}
