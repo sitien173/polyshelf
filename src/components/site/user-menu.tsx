@@ -8,6 +8,7 @@ import { Button, buttonVariants } from "@/components/ui/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
@@ -88,9 +89,12 @@ export function UserMenu({ user }: { user: MenuUser | null }) {
           <UserRound aria-hidden="true" />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="w-56">
-          <DropdownMenuLabel className="truncate">
-            {user.email}
-          </DropdownMenuLabel>
+          {/* Base UI requires GroupLabel inside a Group (error #31). */}
+          <DropdownMenuGroup>
+            <DropdownMenuLabel className="truncate">
+              {user.email}
+            </DropdownMenuLabel>
+          </DropdownMenuGroup>
           <DropdownMenuSeparator />
           <DropdownMenuItem render={<Link href="/dashboard" />}>
             My models

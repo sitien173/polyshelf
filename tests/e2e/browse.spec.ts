@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { loginAs } from "./helpers";
 
 const SEEDED_CATEGORIES = [
   "Character",
@@ -30,6 +31,22 @@ test.describe("browse pages", () => {
 
   test.afterEach(() => {
     expect(consoleErrors).toEqual([]);
+  });
+
+  test("signed-in account menu opens without errors", async ({ page }) => {
+    await loginAs(page, { email: "menu-user@example.test", name: "Menu User" });
+    await page.goto("/");
+    await page
+      .getByRole("button", { name: "Account menu for Menu User" })
+      .click();
+    const menu = page.getByRole("menu");
+    await expect(menu.getByText("menu-user@example.test")).toBeVisible();
+    await expect(
+      menu.getByRole("menuitem", { name: "My models" }),
+    ).toBeVisible();
+    await expect(
+      menu.getByRole("menuitem", { name: "Sign out" }),
+    ).toBeVisible();
   });
 
   test("home shows hero, popular chips, demo models, and all categories", async ({
