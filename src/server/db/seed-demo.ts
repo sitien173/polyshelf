@@ -11,7 +11,7 @@ import { createDb, type Db } from "./client";
 import { model, modelFile, user } from "./schema";
 import { seedCategories } from "./seed";
 
-const DEMO_USER = {
+export const DEMO_USER = {
   id: "demo-user",
   email: "demo@example.invalid",
   name: "Demo Creator",
@@ -183,18 +183,19 @@ async function seedOne(db: Db, actor: Actor, demo: Demo): Promise<void> {
   await embedQuietly(db, created.id, demo.title);
 }
 
+export const DEMO_ACTOR: Actor = {
+  userId: DEMO_USER.id,
+  role: "user",
+  apiKeyId: null,
+  permission: "read+write",
+  channel: "web",
+};
+
 /** Creates 6 public demo models. A second run adds nothing. */
 export async function seedDemo(db: Db): Promise<void> {
   await seedCategories(db);
   await db.insert(user).values(DEMO_USER).onConflictDoNothing();
-  const actor: Actor = {
-    userId: DEMO_USER.id,
-    role: "user",
-    apiKeyId: null,
-    permission: "read+write",
-    channel: "web",
-  };
-  for (const demo of DEMOS) await seedOne(db, actor, demo);
+  for (const demo of DEMOS) await seedOne(db, DEMO_ACTOR, demo);
 }
 
 if (

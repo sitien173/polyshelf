@@ -13,3 +13,7 @@ next-env.d.ts
 !.env.test
 .DS_Store
 backups/
+
+# Demo assets are large. Only the manifest is committed.
+docs/demo/*
+!docs/demo/demo.json

@@ -1,0 +1,118 @@
+[
+  {
+    "title": "F1 2026 Race Car - Aston Martin Livery",
+    "glb": "F1 2026 - Aston Martin.glb",
+    "images": [
+      "render-1.png",
+      "render-2.png"
+    ],
+    "category": "Vehicle",
+    "tags": [
+      "f1",
+      "race-car",
+      "formula-1",
+      "2026",
+      "aston-martin",
+      "motorsport"
+    ],
+    "description": "A detailed open-wheel Formula 1 race car in the 2026 Aston Martin livery: dark green body, lime accents, sponsor decals, and Pirelli tyres.",
+    "prompt": "A 2026 Formula 1 race car with a dark green and black body, lime green accents, sponsor logos, a halo cockpit guard, large front and rear wings, and slick tyres with yellow markings.",
+    "notes": "Source: Sketchfab download. The original author and license were not recorded when this demo was added.",
+    "license": "all-rights-reserved",
+    "visibility": "public"
+  },
+  {
+    "title": "F1 2026 Race Car - Audi Livery",
+    "glb": "F1 2026 - Audi.glb",
+    "images": [],
+    "category": "Vehicle",
+    "tags": [
+      "f1",
+      "race-car",
+      "formula-1",
+      "2026",
+      "audi",
+      "motorsport"
+    ],
+    "description": "A detailed open-wheel Formula 1 race car in a 2026 Audi livery: red, black, and grey body, Audi Sport lettering, four-ring logos, and red-rimmed Pirelli tyres.",
+    "prompt": "A 2026 Formula 1 race car with a red, black, and grey camouflage-style livery, Audi Sport lettering, a halo cockpit guard, red front and rear wings, and slick tyres with red markings.",
+    "notes": "Source: Sketchfab download. The original author and license were not recorded when this demo was added.",
+    "license": "all-rights-reserved",
+    "visibility": "public"
+  },
+  {
+    "title": "F1 2026 Race Car - FIA Livery",
+    "glb": "F1 2026 - FIA.glb",
+    "images": [],
+    "category": "Vehicle",
+    "tags": [
+      "f1",
+      "race-car",
+      "formula-1",
+      "2026",
+      "fia",
+      "motorsport"
+    ],
+    "description": "A detailed open-wheel Formula 1 race car in a 2026 FIA livery: dark blue body with yellow, orange, and red stripes, FIA and F1 logos, and Pirelli tyres.",
+    "prompt": "A 2026 Formula 1 race car with a dark navy blue body, thin yellow, orange, and red stripes along the sides, FIA logos, a halo cockpit guard, front and rear wings, and slick tyres with yellow markings.",
+    "notes": "Source: Sketchfab download. The original author and license were not recorded when this demo was added.",
+    "license": "all-rights-reserved",
+    "visibility": "public"
+  },
+  {
+    "title": "Quadcopter Drone",
+    "glb": "Drone.glb",
+    "images": [],
+    "category": "Machine",
+    "tags": [
+      "drone",
+      "quadcopter",
+      "uav",
+      "aircraft",
+      "technology"
+    ],
+    "description": "A detailed quadcopter drone with an orange lattice frame, four black propellers on brushless motors, visible coloured wiring, and folding landing legs.",
+    "prompt": "A quadcopter drone with an open orange lattice frame, four long black propellers on silver motors, red, yellow, and blue wires inside the frame, and black landing legs.",
+    "notes": "Source: Sketchfab download. The original author and license were not recorded when this demo was added.",
+    "license": "all-rights-reserved",
+    "visibility": "public"
+  },
+  {
+    "title": "Chocolate Chip Cookie Box",
+    "glb": "Hershey Cookie.glb",
+    "images": [],
+    "category": "Food",
+    "tags": [
+      "cookie",
+      "snack",
+      "box",
+      "packaging",
+      "hershey",
+      "korea"
+    ],
+    "description": "A flat snack box printed with Hershey's chocolate chip cookie packaging and Korean text. Photo-scanned style texture on a simple box shape.",
+    "prompt": "A flat rectangular cardboard snack box printed with chocolate chip cookies, a large brand name, and Korean text, with a photo-realistic texture.",
+    "notes": "Made in Blender. The original author and license were not recorded when this demo was added.",
+    "license": "all-rights-reserved",
+    "visibility": "public"
+  },
+  {
+    "title": "Korean Cardboard Shipping Box",
+    "glb": "Parcel Korea.glb",
+    "images": [],
+    "category": "Props",
+    "tags": [
+      "parcel",
+      "box",
+      "cardboard",
+      "package",
+      "delivery",
+      "korea"
+    ],
+    "description": "A brown cardboard shipping box for 24 packs of instant rice, printed in Korean with barcodes, a date stamp, and a blue shipping label.",
+    "prompt": "A brown corrugated cardboard shipping box with red and blue Korean print, barcodes, a printed date, packing tape, and a light blue shipping label on the top.",
+    "notes": "Source: Sketchfab download. The original author and license were not recorded when this demo was added.",
+    "license": "all-rights-reserved",
+    "visibility": "public"
+  }
+]
