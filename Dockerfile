@@ -23,6 +23,8 @@ FROM base AS runtime
 ENV NODE_ENV=production
 ENV NEXT_TELEMETRY_DISABLED=1
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+# The runtime image has no lockfile or workspace file, so the pnpm deps check would try to reinstall node_modules.
+ENV pnpm_config_verify_deps_before_run=false
 ENV PORT=3000
 ENV HOSTNAME=0.0.0.0
 RUN chown node:node /app
