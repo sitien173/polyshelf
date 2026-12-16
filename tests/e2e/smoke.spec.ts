@@ -19,3 +19,13 @@ for (const [path, title] of [
     ).toBeVisible();
   });
 }
+
+test("/privacy describes Google user data", async ({ page }) => {
+  await page.goto("/privacy");
+  await expect(
+    page.getByRole("heading", { name: "3. Google user data" }),
+  ).toBeVisible();
+  await expect(
+    page.getByText("including the Limited Use requirements"),
+  ).toBeVisible();
+});

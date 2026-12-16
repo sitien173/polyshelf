@@ -59,8 +59,72 @@ const sections: LegalSection[] = [
     ),
   },
   {
+    id: "google",
+    title: "3. Google user data",
+    body: (
+      <>
+        <p>
+          Polyshelf uses Google sign-in only to identify you. This section
+          describes how we access, use, store, share, and delete the data that
+          we receive from Google.
+        </p>
+        <ul className="flex flex-col gap-2">
+          <li>
+            <strong>Data we access.</strong> We request only the{" "}
+            <code>openid</code>, <code>email</code>, and <code>profile</code>{" "}
+            scopes. Google sends us your Google account ID, name, email address,
+            email verification status, and profile picture URL. We do not
+            request access to Gmail, Drive, Calendar, Contacts, or any other
+            Google service.
+          </li>
+          <li>
+            <strong>How we use it.</strong> We use this data to create your
+            account, sign you in, show your name and picture in the site menu,
+            and contact you about your account. We do not use it for
+            advertising, profiling, or credit decisions, and we do not use it to
+            train AI or machine learning models.
+          </li>
+          <li>
+            <strong>How we store and protect it.</strong> We store the data in
+            our own database on our server. We also store the sign-in tokens
+            that Google returns. We use them only to complete sign-in, and we do
+            not use them to call other Google APIs. All traffic uses HTTPS, and
+            only the operator can access the server.
+          </li>
+          <li>
+            <strong>Who we share it with.</strong> We do not sell, rent, or
+            transfer Google user data to anyone. We do not send it to Voyage AI
+            or any other service. Other users see only the display name that
+            appears with your public or unlisted models. We disclose data only
+            if the law requires it.
+          </li>
+          <li>
+            <strong>How long we keep it and how to delete it.</strong> We keep
+            this data while your account exists. To delete your account and its
+            Google data, email <a href={`mailto:${CONTACT}`}>{CONTACT}</a>. We
+            delete it within 30 days, apart from backup copies that expire
+            later. You can also remove Polyshelf&apos;s access at any time on
+            your{" "}
+            <a href="https://myaccount.google.com/permissions">
+              Google Account permissions page
+            </a>
+            .
+          </li>
+        </ul>
+        <p>
+          Polyshelf&apos;s use of information received from Google APIs will
+          adhere to the{" "}
+          <a href="https://developers.google.com/terms/api-services-user-data-policy">
+            Google API Services User Data Policy
+          </a>
+          , including the Limited Use requirements.
+        </p>
+      </>
+    ),
+  },
+  {
     id: "use",
-    title: "3. How we use data",
+    title: "4. How we use data",
     body: (
       <ul className="flex flex-col gap-2">
         <li>To sign you in and keep your account secure.</li>
@@ -72,7 +136,7 @@ const sections: LegalSection[] = [
   },
   {
     id: "public",
-    title: "4. What other people can see",
+    title: "5. What other people can see",
     body: (
       <p>
         Public and unlisted models show your display name with the model,
@@ -84,7 +148,7 @@ const sections: LegalSection[] = [
   },
   {
     id: "processors",
-    title: "5. Services that receive data",
+    title: "6. Services that receive data",
     body: (
       <>
         <ul className="flex flex-col gap-2">
@@ -112,7 +176,7 @@ const sections: LegalSection[] = [
   },
   {
     id: "retention",
-    title: "6. How long we keep data",
+    title: "7. How long we keep data",
     body: (
       <ul className="flex flex-col gap-2">
         <li>We keep account data while your account exists.</li>
@@ -130,7 +194,7 @@ const sections: LegalSection[] = [
   },
   {
     id: "rights",
-    title: "7. Your rights",
+    title: "8. Your rights",
     body: (
       <p>
         Depending on the law that applies to you, you can ask to access,
@@ -144,7 +208,7 @@ const sections: LegalSection[] = [
   },
   {
     id: "security",
-    title: "8. Security",
+    title: "9. Security",
     body: (
       <p>
         We use HTTPS, hashed API keys, hashed IP addresses, short-lived download
@@ -156,7 +220,7 @@ const sections: LegalSection[] = [
   },
   {
     id: "children",
-    title: "9. Age limit",
+    title: "10. Age limit",
     body: (
       <p>
         Polyshelf is not for people under 16. If you think a person under 16
@@ -166,7 +230,7 @@ const sections: LegalSection[] = [
   },
   {
     id: "changes",
-    title: "10. Changes",
+    title: "11. Changes",
     body: (
       <p>
         We will post changes on this page and update the date above. Also read
