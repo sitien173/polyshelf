@@ -3,9 +3,11 @@ import { and, eq } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
 import { auditLog, category, model } from "@/server/db/schema";
 import { AppError } from "@/server/services/errors";
+import { updateRequest } from "@/server/services/files";
 import { createModel } from "@/server/services/models";
 import {
   cancelRequest,
+  canSeeRequestNote,
   claimRequest,
   createRequest,
   fulfillRequest,
@@ -15,8 +17,10 @@ import {
 import type { Actor } from "@/server/services/types";
 import { createTestUser } from "./helpers/auth";
 import { setupTestDb } from "./helpers/db";
+import { createTestStorage } from "./helpers/storage";
 
 const ctx = setupTestDb();
+const storage = createTestStorage();
 
 function actorOf(userId: string, extra: Partial<Actor> = {}): Actor {
   return {
@@ -299,5 +303,107 @@ describe("listRequests", () => {
     expect(await code(listRequests(ctx.db, { cursor: "bad" }))).toBe(
       "invalid_input",
     );
+  });
+});
+
+describe("request note", () => {
+  it("stores the note on create and shows it only to the requester, the claimer, and admins", async () => {
+    const requester = await newActor();
+    const claimer = await newActor();
+    const other = await newActor();
+    const admin = await newActor("admin");
+    const made = await createRequest(ctx.db, requester, {
+      ...INPUT,
+      note: "private words",
+    });
+    expect(made.note).toBe("private words");
+    const claimed = await claimRequest(ctx.db, claimer, made.id);
+    expect(canSeeRequestNote(claimed, requester)).toBe(true);
+    expect(canSeeRequestNote(claimed, claimer)).toBe(true);
+    expect(canSeeRequestNote(claimed, admin)).toBe(true);
+    expect(canSeeRequestNote(claimed, other)).toBe(false);
+    expect(canSeeRequestNote(claimed, null)).toBe(false);
+  });
+
+  it("defaults the note to an empty string", async () => {
+    const requester = await newActor();
+    const made = await createRequest(ctx.db, requester, INPUT);
+    expect(made.note).toBe("");
+  });
+});
+
+describe("updateRequest", () => {
+  it("lets the requester edit an open request and audits it without the note", async () => {
+    const requester = await newActor();
+    const made = await createRequest(ctx.db, requester, INPUT);
+    const { request: updated } = await updateRequest(
+      ctx.db,
+      storage,
+      requester,
+      made.id,
+      {
+        title: "A blue fox",
+        note: "secret",
+      },
+    );
+    expect(updated.title).toBe("A blue fox");
+    expect(updated.prompt).toBe(INPUT.prompt);
+    expect(updated.note).toBe("secret");
+    expect(await auditActions(made.id)).toContain("request.update");
+    const rows = await ctx.db
+      .select()
+      .from(auditLog)
+      .where(eq(auditLog.targetId, made.id));
+    expect(JSON.stringify(rows)).not.toContain("secret");
+  });
+
+  it("fails and changes nothing on a claimed request", async () => {
+    const requester = await newActor();
+    const claimer = await newActor();
+    const made = await createRequest(ctx.db, requester, INPUT);
+    await claimRequest(ctx.db, claimer, made.id);
+    expect(
+      await code(
+        updateRequest(ctx.db, storage, requester, made.id, { title: "No" }),
+      ),
+    ).toBe("conflict");
+    const after = await getRequest(ctx.db, made.id);
+    expect(after.title).toBe(INPUT.title);
+  });
+
+  it("fails for another user, a claimer, and an admin, and changes nothing", async () => {
+    const requester = await newActor();
+    const other = await newActor();
+    const admin = await newActor("admin");
+    const made = await createRequest(ctx.db, requester, INPUT);
+    for (const actor of [other, admin]) {
+      expect(
+        await code(
+          updateRequest(ctx.db, storage, actor, made.id, { title: "No" }),
+        ),
+      ).toBe("forbidden");
+    }
+    expect((await getRequest(ctx.db, made.id)).title).toBe(INPUT.title);
+  });
+
+  it("rejects an empty title and a read-only actor", async () => {
+    const requester = await newActor();
+    const made = await createRequest(ctx.db, requester, INPUT);
+    expect(
+      await code(
+        updateRequest(ctx.db, storage, requester, made.id, { title: " " }),
+      ),
+    ).toBe("invalid_input");
+    expect(
+      await code(
+        updateRequest(
+          ctx.db,
+          storage,
+          { ...requester, permission: "read" },
+          made.id,
+          { title: "No" },
+        ),
+      ),
+    ).toBe("forbidden");
   });
 });

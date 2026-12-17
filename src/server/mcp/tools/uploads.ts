@@ -38,7 +38,9 @@ export function registerUploadTools(
         return { model: created, uploads };
       } catch (err) {
         // Do not leave a model without files behind.
-        await deleteModel(db, actor, created.id).catch(() => undefined);
+        await deleteModel(db, actor, created.id, { enqueue }).catch(
+          () => undefined,
+        );
         throw err;
       }
     },
@@ -61,7 +63,7 @@ export function registerUploadTools(
     "Delete a model you own.",
     modelRef,
     async ({ model }) => {
-      await deleteModel(db, actor, model);
+      await deleteModel(db, actor, model, { enqueue });
       return { deleted: true };
     },
   );

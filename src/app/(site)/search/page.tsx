@@ -1,20 +1,29 @@
 import type { Metadata } from "next";
 import { headers } from "next/headers";
+import { CollectionCard } from "@/components/collections/collection-card";
+import { KitCard } from "@/components/kits/kit-card";
 import { FilterBar } from "@/components/models/filter-bar";
 import { LoadMore } from "@/components/models/load-more";
-import { ModelGrid } from "@/components/models/model-grid";
+import { ModelCard } from "@/components/models/model-card";
+import { GRID_CLASS, ModelGrid } from "@/components/models/model-grid";
+import { HighlightedText } from "@/components/search/highlighted-text";
 import { SearchBox } from "@/components/site/search-box";
 import { getWebActor } from "@/server/auth/actor";
 import { hashIp } from "@/server/auth/ip";
 import { checkRateLimit } from "@/server/auth/rate-limit";
 import { getDb } from "@/server/db/client";
 import { listCategories } from "@/server/services/categories";
+import { searchCollections } from "@/server/services/collections";
 import { AppError } from "@/server/services/errors";
+import { searchKits } from "@/server/services/kits";
 import { listModels } from "@/server/services/models";
 import { searchModels } from "@/server/services/search";
+import type { Highlighted } from "@/server/services/search-query";
 import { listTags } from "@/server/services/tags";
+import { getStorage } from "@/server/storage/s3";
 
 const PAGE_SIZE = 24;
+const SECTION_SIZE = 6;
 
 export const metadata: Metadata = { title: "Search" };
 
@@ -39,7 +48,10 @@ export default async function SearchPage({
   ]);
 
   let mode: "hybrid" | "lexical" | "browse" = "browse";
-  let items: Awaited<ReturnType<typeof listModels>>["items"] = [];
+  let items: (Awaited<ReturnType<typeof listModels>>["items"][number] &
+    Partial<Highlighted>)[] = [];
+  let kits: Awaited<ReturnType<typeof searchKits>>["items"] = [];
+  let collections: Awaited<ReturnType<typeof searchCollections>>["items"] = [];
   let nextCursor: string | null = null;
   let limited = false;
   const params: Record<string, string> = {};
@@ -48,15 +60,24 @@ export default async function SearchPage({
   if (q) {
     try {
       if (!actor) checkRateLimit("search_anon", hashIp(await headers()));
-      const result = await searchModels(db, actor, {
-        q,
-        category,
-        tags: tag ? [tag] : undefined,
-        limit: PAGE_SIZE,
-      });
+      const [result, kitPage, collectionPage] = await Promise.all([
+        searchModels(db, actor, {
+          q,
+          category,
+          tags: tag ? [tag] : undefined,
+          limit: PAGE_SIZE,
+        }),
+        searchKits(db, getStorage(), actor, { q, limit: SECTION_SIZE }),
+        searchCollections(db, getStorage(), actor, {
+          q,
+          limit: SECTION_SIZE,
+        }),
+      ]);
       mode = result.mode;
       items = result.items;
       nextCursor = result.nextCursor;
+      kits = kitPage.items;
+      collections = collectionPage.items;
     } catch (error) {
       if (error instanceof AppError && error.code === "rate_limited") {
         limited = true;
@@ -98,12 +119,87 @@ export default async function SearchPage({
           Too many searches. Try again in a minute.
         </p>
       ) : (
-        <ModelGrid
-          models={items}
-          priorityCount={6}
-          emptyMessage={q ? `No models match "${q}".` : "No models found."}
-        />
+        <section
+          aria-labelledby={q ? "models-heading" : undefined}
+          className="flex flex-col gap-3"
+        >
+          {q ? (
+            <h2 id="models-heading" className="text-lg font-semibold">
+              Models
+            </h2>
+          ) : null}
+          {q && items.length > 0 ? (
+            <ul className={GRID_CLASS}>
+              {items.map((item, index) => (
+                <li key={item.id} className="flex flex-col gap-1.5">
+                  <ModelCard model={item} priority={index < 6} />
+                  {item.snippet ? (
+                    <HighlightedText
+                      text={item.snippet}
+                      ranges={item.highlights ?? []}
+                      className="px-1 text-xs text-muted-foreground"
+                    />
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <ModelGrid
+              models={items}
+              priorityCount={6}
+              emptyMessage={q ? `No models match "${q}".` : "No models found."}
+            />
+          )}
+        </section>
       )}
+      {kits.length > 0 ? (
+        <section aria-labelledby="kits-heading" className="flex flex-col gap-3">
+          <h2 id="kits-heading" className="text-lg font-semibold">
+            Kits
+          </h2>
+          <ul className={GRID_CLASS}>
+            {kits.map((kit) => (
+              <li key={kit.id}>
+                <KitCard
+                  kit={kit}
+                  snippet={
+                    kit.snippet
+                      ? { text: kit.snippet, ranges: kit.highlights }
+                      : null
+                  }
+                />
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
+      {collections.length > 0 ? (
+        <section
+          aria-labelledby="collections-heading"
+          className="flex flex-col gap-3"
+        >
+          <h2 id="collections-heading" className="text-lg font-semibold">
+            Collections
+          </h2>
+          <ul className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {collections.map((collection) => (
+              <li key={collection.id}>
+                <CollectionCard
+                  collection={collection}
+                  snippet={
+                    collection.snippet
+                      ? {
+                          text: collection.snippet,
+                          ranges: collection.highlights,
+                        }
+                      : null
+                  }
+                />
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
       {limited ? null : (
         <LoadMore
           key={JSON.stringify(params)}

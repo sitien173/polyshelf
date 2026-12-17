@@ -44,12 +44,37 @@ const TOOLS = [
   "claim_request",
   "fulfill_request",
   "cancel_request",
+  "update_request",
+  "complete_request_upload",
   "upload_model",
   "complete_upload",
   "update_model",
   "delete_model",
+  "list_my_models",
+  "get_upload_status",
+  "delete_file",
+  "delete_media",
+  "set_thumbnail",
   "list_categories",
   "create_category",
+  "create_kit",
+  "update_kit",
+  "delete_kit",
+  "get_kit",
+  "list_kits",
+  "search_kits",
+  "add_kit_models",
+  "remove_kit_models",
+  "reorder_kit_models",
+  "download_kit",
+  "create_collection",
+  "update_collection",
+  "delete_collection",
+  "get_collection",
+  "list_my_collections",
+  "search_collections",
+  "add_collection_models",
+  "remove_collection_models",
 ];
 
 const cube = () =>
@@ -133,8 +158,9 @@ async function readyModel(actor: Actor, title: string) {
 describe("carried debt from phase 8", () => {
   it("maps only a req.json() parse error to invalid_input", async () => {
     const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
-    const bad = apiRoute<Record<string, never>>({ auth: "public" }, async () =>
-      JSON.parse("{nope"),
+    const bad = apiRoute<Record<string, never>>(
+      { auth: "public", route: "/test" },
+      async () => JSON.parse("{nope"),
     );
     const res = await call(bad, "/x", {});
     spy.mockRestore();
@@ -145,7 +171,7 @@ describe("carried debt from phase 8", () => {
 
   it("still maps a malformed request body to invalid_input", async () => {
     const parse = apiRoute<Record<string, never>>(
-      { auth: "public" },
+      { auth: "public", route: "/test" },
       async (c) => c.req.json(),
     );
     const res = await call(parse, "/x", {}, { method: "POST", body: "{nope" });
@@ -239,7 +265,7 @@ describe("MCP route auth", () => {
 });
 
 describe("MCP tools", () => {
-  it("lists exactly the 15 tools, each with a description and no URL input", async () => {
+  it("lists exactly the registered tools, each with a description and no URL input", async () => {
     const { key } = await setupUser("read");
     const client = await connect(key);
     const { tools } = await client.listTools();
@@ -275,6 +301,13 @@ describe("MCP tools", () => {
     const found = await tool(client, "search_models", { q: "Mcp Read Cube" });
     expect(found.isError).toBe(false);
     expect(found.data.items.map((m: Json) => m.id)).toContain(created.id);
+    const hit = found.data.items.find((m: Json) => m.id === created.id);
+    expect(hit.snippet).toBe("Mcp Read Cube");
+    expect(hit.highlights).toEqual([
+      [0, 3],
+      [4, 8],
+      [9, 13],
+    ]);
 
     const dl = await tool(client, "download_model", {
       model: created.id,
@@ -370,6 +403,142 @@ describe("MCP tools", () => {
     expect(cancelled.data.status).toBe("cancelled");
     await a.close();
     await b.close();
+  });
+
+  it("keeps the request note private and limits update_request to the requester", async () => {
+    const requester = await setupUser();
+    const stranger = await setupUser();
+    const readOnly = await setupUser("read");
+    const a = await connect(requester.key);
+    const b = await connect(stranger.key);
+    const made = await tool(a, "request_new_model", {
+      title: "Noted",
+      prompt: "p",
+      note: "mcp secret",
+    });
+    expect(made.data.note).toBe("mcp secret");
+    expect(made.data.uploads).toEqual([]);
+    const id = made.data.id;
+
+    const own = await tool(a, "list_requests", { mine: true });
+    expect(own.data.items.find((r: Json) => r.id === id).note).toBe(
+      "mcp secret",
+    );
+    const theirs = await tool(b, "list_requests", {});
+    const row = theirs.data.items.find((r: Json) => r.id === id);
+    expect(row).toBeDefined();
+    expect("note" in row).toBe(false);
+    expect(JSON.stringify(theirs.data)).not.toContain("mcp secret");
+
+    const denied = await tool(b, "update_request", { id, title: "No" });
+    expect(denied.isError).toBe(true);
+    expect(denied.data.code).toBe("forbidden");
+    const ro = await connect(readOnly.key);
+    expect(
+      (await tool(ro, "update_request", { id, title: "No" })).isError,
+    ).toBe(true);
+
+    const ok = await tool(a, "update_request", { id, note: "changed" });
+    expect(ok.isError).toBe(false);
+    expect(ok.data.note).toBe("changed");
+    expect(ok.data.uploads).toEqual([]);
+
+    const claimed = await tool(b, "claim_request", { id });
+    expect(claimed.data.note).toBe("changed");
+    const late = await tool(a, "update_request", { id, title: "Late" });
+    expect(late.data.code).toBe("conflict");
+    expect(
+      (await tool(a, "list_requests", { mine: true })).data.items[0].title,
+    ).toBe("Noted");
+    await a.close();
+    await b.close();
+    await ro.close();
+  });
+
+  it("issues image upload URLs and rejects a sixth image", async () => {
+    const requester = await setupUser();
+    const a = await connect(requester.key);
+    const image = {
+      filename: "a.png",
+      sizeBytes: 100,
+      contentType: "image/png",
+    };
+    // The tool schema stops a sixth image before the service runs.
+    const six = await a.callTool({
+      name: "request_new_model",
+      arguments: {
+        title: "Six",
+        prompt: "p",
+        images: Array.from({ length: 6 }, () => image),
+      },
+    });
+    expect(six.isError).toBe(true);
+    const made = await tool(a, "request_new_model", {
+      title: "Imgs",
+      prompt: "p",
+      images: [image, image],
+    });
+    expect(made.data.uploads).toHaveLength(2);
+    const { uploadId, url } = made.data.uploads[0];
+    expect(
+      (
+        await putToUrl(url, Buffer.alloc(100, 1), {
+          "Content-Type": "image/png",
+        })
+      ).ok,
+    ).toBe(true);
+    const done = await tool(a, "complete_request_upload", {
+      id: made.data.id,
+      uploadId,
+    });
+    expect(done.isError).toBe(false);
+    expect(done.data.status).toBe("pending");
+    const over = await tool(a, "update_request", {
+      id: made.data.id,
+      images: [image, image, image, image],
+    });
+    expect(over.data.code).toBe("invalid_input");
+    await a.close();
+  });
+
+  it("refuses a read key of the requester for image reservation and completion", async () => {
+    const requester = await setupUser();
+    const readKey = await createTestApiKey(requester.owner.id, "read");
+    const rw = await connect(requester.key);
+    const ro = await connect(readKey.key);
+    const image = {
+      filename: "a.png",
+      sizeBytes: 100,
+      contentType: "image/png",
+    };
+    const made = await tool(rw, "request_new_model", {
+      title: "Read key",
+      prompt: "p",
+      images: [image],
+    });
+    const id = made.data.id;
+    const { uploadId } = made.data.uploads[0];
+    const before = enqueue.mock.calls.length;
+
+    const complete = await tool(ro, "complete_request_upload", {
+      id,
+      uploadId,
+    });
+    expect(complete.isError).toBe(true);
+    expect(complete.data.code).toBe("forbidden");
+    expect(enqueue.mock.calls.length).toBe(before);
+
+    const update = await tool(ro, "update_request", { id, images: [image] });
+    expect(update.isError).toBe(true);
+    expect(update.data.code).toBe("forbidden");
+    const create = await tool(ro, "request_new_model", {
+      title: "Nope",
+      prompt: "p",
+      images: [image],
+    });
+    expect(create.data.code).toBe("forbidden");
+    await rw.close();
+    await ro.close();
   });
 
   it("creates and lists categories", async () => {
@@ -488,5 +657,345 @@ describe("agent upload flow", () => {
       "Mcp Bad Upload",
     );
     await client.close();
+  });
+});
+
+describe("MCP collection tools", () => {
+  it("runs the collection tools for the owner", async () => {
+    const { key, actor } = await setupUser();
+    const a = await readyModel(actor, "Coll model A");
+    const b = await readyModel(actor, "Coll model B");
+    const client = await connect(key);
+
+    const created = await tool(client, "create_collection", {
+      name: "Agent list",
+    });
+    expect(created.isError).toBe(false);
+    expect(created.data.visibility).toBe("private");
+    const id = created.data.id as string;
+
+    const added = await tool(client, "add_collection_models", {
+      collection: id,
+      models: [a.id, b.id],
+    });
+    expect(added.data.members).toHaveLength(2);
+    const again = await tool(client, "add_collection_models", {
+      collection: id,
+      models: [a.id],
+    });
+    expect(again.data.members).toHaveLength(2);
+
+    const updated = await tool(client, "update_collection", {
+      collection: id,
+      description: "Two cubes",
+    });
+    expect(updated.data.description).toBe("Two cubes");
+
+    const removed = await tool(client, "remove_collection_models", {
+      collection: id,
+      models: [a.id],
+    });
+    expect(removed.data.members.map((m: { id: string }) => m.id)).toEqual([
+      b.id,
+    ]);
+
+    const got = await tool(client, "get_collection", { collection: id });
+    expect(got.data.owner.id).toBeTruthy();
+    const listed = await tool(client, "list_my_collections", {});
+    expect(listed.data.items.map((c: { id: string }) => c.id)).toContain(id);
+
+    const deleted = await tool(client, "delete_collection", { collection: id });
+    expect(deleted.data).toEqual({ deleted: true });
+    expect(
+      (await tool(client, "get_collection", { collection: id })).data.code,
+    ).toBe("not_found");
+  });
+
+  it("hides a private collection from another user", async () => {
+    const owner = await setupUser();
+    const other = await setupUser();
+    const created = await tool(await connect(owner.key), "create_collection", {
+      name: "Mine",
+    });
+    const res = await tool(await connect(other.key), "get_collection", {
+      collection: created.data.id,
+    });
+    expect(res.isError).toBe(true);
+    expect(res.data.code).toBe("not_found");
+  });
+
+  it("denies the owner's read key and another user on collection writes", async () => {
+    const { owner, key, actor } = await setupUser();
+    const m = await readyModel(actor, "Guarded coll model");
+    const owned = await tool(await connect(key), "create_collection", {
+      name: "Guarded",
+      visibility: "public",
+    });
+    const id = owned.data.id as string;
+    const ownerRead = (await createTestApiKey(owner.id, "read")).key;
+    const other = await setupUser();
+    const writes: [string, Record<string, unknown>][] = [
+      ["create_collection", { name: "x" }],
+      ["update_collection", { collection: id, name: "x" }],
+      ["delete_collection", { collection: id }],
+      ["add_collection_models", { collection: id, models: [m.id] }],
+      ["remove_collection_models", { collection: id, models: [m.id] }],
+    ];
+    const readClient = await connect(ownerRead);
+    for (const [name, args] of writes) {
+      const res = await tool(readClient, name, args);
+      expect(res.isError, name).toBe(true);
+      expect(res.data.code, name).toBe("forbidden");
+    }
+    const otherClient = await connect(other.key);
+    for (const [name, args] of writes.slice(1)) {
+      const res = await tool(otherClient, name, args);
+      expect(res.isError, name).toBe(true);
+      expect(res.data.code, name).toBe("forbidden");
+    }
+  });
+
+  it("rejects update_collection with no field to change as invalid_input", async () => {
+    const { key } = await setupUser();
+    const client = await connect(key);
+    const created = await tool(client, "create_collection", { name: "Edit" });
+    const res = await tool(client, "update_collection", {
+      collection: created.data.id,
+    });
+    expect(res.isError).toBe(true);
+    expect(res.data.code).toBe("invalid_input");
+  });
+});
+
+describe("MCP kit tools", () => {
+  it("runs the kit tools for the owner", async () => {
+    const { key, actor } = await setupUser();
+    const a = await readyModel(actor, "Kit model A");
+    const b = await readyModel(actor, "Kit model B");
+    const client = await connect(key);
+
+    const created = await tool(client, "create_kit", { title: "Agent kit" });
+    expect(created.isError).toBe(false);
+    const id = created.data.id as string;
+
+    const added = await tool(client, "add_kit_models", {
+      kit: id,
+      models: [a.id, b.id],
+    });
+    expect(added.data.members.map((m: { id: string }) => m.id)).toEqual([
+      a.id,
+      b.id,
+    ]);
+
+    const updated = await tool(client, "update_kit", {
+      kit: id,
+      description: "Two cubes",
+    });
+    expect(updated.data.description).toBe("Two cubes");
+
+    const bad = await tool(client, "reorder_kit_models", {
+      kit: id,
+      models: [a.id],
+    });
+    expect(bad.isError).toBe(true);
+    expect(bad.data.code).toBe("invalid_input");
+    const same = await tool(client, "get_kit", { kit: id });
+    expect(same.data.members.map((m: { id: string }) => m.id)).toEqual([
+      a.id,
+      b.id,
+    ]);
+
+    const reordered = await tool(client, "reorder_kit_models", {
+      kit: id,
+      models: [b.id, a.id],
+    });
+    expect(reordered.data.members.map((m: { id: string }) => m.id)).toEqual([
+      b.id,
+      a.id,
+    ]);
+
+    const removed = await tool(client, "remove_kit_models", {
+      kit: id,
+      models: [a.id],
+    });
+    expect(removed.data.members).toHaveLength(1);
+
+    const listed = await tool(client, "list_kits", { owner: "me" });
+    expect(listed.data.items.map((k: { id: string }) => k.id)).toContain(id);
+
+    const building = await tool(client, "download_kit", { kit: id });
+    expect(building.isError).toBe(false);
+    expect(building.data).toEqual({ status: "building" });
+
+    const deleted = await tool(client, "delete_kit", { kit: id });
+    expect(deleted.data).toEqual({ deleted: true });
+    expect((await tool(client, "get_kit", { kit: id })).data.code).toBe(
+      "not_found",
+    );
+  });
+
+  it("denies the owner's read key and another user on kit writes", async () => {
+    const { owner, key, actor } = await setupUser();
+    const m = await readyModel(actor, "Guarded model");
+    const owned = await tool(await connect(key), "create_kit", {
+      title: "Guarded",
+    });
+    const id = owned.data.id as string;
+    // The same owner holds a read key, so only the key permission can deny.
+    const ownerRead = (await createTestApiKey(owner.id, "read")).key;
+    const other = await setupUser();
+    const writes: [string, Record<string, unknown>][] = [
+      ["create_kit", { title: "x" }],
+      ["update_kit", { kit: id, title: "x" }],
+      ["delete_kit", { kit: id }],
+      ["add_kit_models", { kit: id, models: [m.id] }],
+      ["remove_kit_models", { kit: id, models: [m.id] }],
+      ["reorder_kit_models", { kit: id, models: [m.id] }],
+    ];
+    const readClient = await connect(ownerRead);
+    for (const [name, args] of writes) {
+      const res = await tool(readClient, name, args);
+      expect(res.isError, name).toBe(true);
+      expect(res.data.code, name).toBe("forbidden");
+    }
+    const otherClient = await connect(other.key);
+    for (const [name, args] of writes.slice(1)) {
+      const res = await tool(otherClient, name, args);
+      expect(res.isError, name).toBe(true);
+      expect(res.data.code, name).toBe("forbidden");
+    }
+  });
+
+  it("rejects update_kit with no field to change as invalid_input", async () => {
+    const { key } = await setupUser();
+    const client = await connect(key);
+    const created = await tool(client, "create_kit", { title: "Empty edit" });
+    const res = await tool(client, "update_kit", { kit: created.data.id });
+    expect(res.isError).toBe(true);
+    expect(res.data.code).toBe("invalid_input");
+  });
+
+  it("reorders an empty kit with an empty list and rejects it for a nonempty kit", async () => {
+    const { key, actor } = await setupUser();
+    const m = await readyModel(actor, "Reorder model");
+    const client = await connect(key);
+    const empty = await tool(client, "create_kit", { title: "Empty" });
+    const ok = await tool(client, "reorder_kit_models", {
+      kit: empty.data.id,
+      models: [],
+    });
+    expect(ok.isError).toBe(false);
+    expect(ok.data.members).toEqual([]);
+    const full = await tool(client, "create_kit", {
+      title: "Full",
+      models: [m.id],
+    });
+    const bad = await tool(client, "reorder_kit_models", {
+      kit: full.data.id,
+      models: [],
+    });
+    expect(bad.isError).toBe(true);
+    expect(bad.data.code).toBe("invalid_input");
+    const after = await tool(client, "get_kit", { kit: full.data.id });
+    expect(after.data.members.map((x: { id: string }) => x.id)).toEqual([m.id]);
+    // The SDK rejects the empty list for add before the tool runs.
+    const addEmpty = await client.callTool({
+      name: "add_kit_models",
+      arguments: { kit: full.data.id, models: [] },
+    });
+    expect(addEmpty.isError).toBe(true);
+  });
+
+  it("lets another user read a kit by visibility", async () => {
+    const { key } = await setupUser();
+    const other = await setupUser("read");
+    const owner = await connect(key);
+    const pub = await tool(owner, "create_kit", {
+      title: "Public kit",
+      visibility: "public",
+    });
+    const hidden = await tool(owner, "create_kit", {
+      title: "Unlisted kit",
+      visibility: "unlisted",
+    });
+    const reader = await connect(other.key);
+    expect((await tool(reader, "get_kit", { kit: pub.data.id })).isError).toBe(
+      false,
+    );
+    const dl = await tool(reader, "download_kit", { kit: pub.data.id });
+    expect(dl.data).toEqual({ status: "building" });
+    // An unlisted kit opens by link and stays out of lists of other users.
+    expect(
+      (await tool(reader, "get_kit", { kit: hidden.data.id })).isError,
+    ).toBe(false);
+    const listed = await tool(reader, "list_kits", {
+      owner: pub.data.ownerId,
+    });
+    const ids = listed.data.items.map((k: { id: string }) => k.id);
+    expect(ids).toContain(pub.data.id);
+    expect(ids).not.toContain(hidden.data.id);
+    const missing = await tool(reader, "get_kit", {
+      kit: "00000000-0000-4000-8000-000000000000",
+    });
+    expect(missing.data.code).toBe("not_found");
+  });
+});
+
+describe("search tools", () => {
+  it("lets a read key search public kits and public collections only", async () => {
+    const owner = await connect((await setupUser()).key);
+    const reader = await connect((await setupUser("read")).key);
+    const member = await tool(owner, "create_kit", {
+      title: "Mcpsearch Kit",
+      visibility: "public",
+    });
+    await tool(owner, "create_kit", {
+      title: "Mcpsearch Hidden Kit",
+      visibility: "unlisted",
+    });
+    const pub = await tool(owner, "create_collection", {
+      name: "Mcpsearch Public",
+      visibility: "public",
+    });
+    for (const visibility of ["unlisted", "private"]) {
+      await tool(owner, "create_collection", {
+        name: `Mcpsearch ${visibility}`,
+        visibility,
+      });
+    }
+
+    const kits = await tool(reader, "search_kits", { q: "mcpsearch" });
+    expect(kits.isError).toBe(false);
+    expect(kits.data.items.map((k: Json) => k.id)).toEqual([member.data.id]);
+    expect(kits.data.items[0].highlights).toEqual([[0, 9]]);
+
+    for (const client of [reader, owner]) {
+      const collections = await tool(client, "search_collections", {
+        q: "mcpsearch",
+      });
+      expect(collections.data.items.map((c: Json) => c.id)).toEqual([
+        pub.data.id,
+      ]);
+    }
+  });
+
+  it("returns an empty page for an empty q and rejects 201 characters", async () => {
+    const client = await connect((await setupUser("read")).key);
+    for (const name of ["search_models", "search_kits", "search_collections"]) {
+      for (const q of ["", "   "]) {
+        const empty = await tool(client, name, { q });
+        expect(empty.isError, `${name} q="${q}"`).toBe(false);
+        expect(empty.data.items).toEqual([]);
+      }
+      const long = await client
+        .callTool({ name, arguments: { q: "a".repeat(201) } })
+        .catch((error: unknown) => error);
+      expect(
+        long instanceof Error || (long as { isError?: boolean }).isError,
+        name,
+      ).toBeTruthy();
+      const max = await tool(client, name, { q: "a".repeat(200) });
+      expect(max.isError, name).toBe(false);
+    }
   });
 });

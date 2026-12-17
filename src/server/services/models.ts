@@ -5,11 +5,12 @@ import {
   desc,
   eq,
   exists,
-  inArray,
   isNull,
+  or,
   type SQL,
   sql,
 } from "drizzle-orm";
+import { checkRateLimit } from "../auth/rate-limit";
 import type { Db, Tx } from "../db/client";
 import {
   category,
@@ -21,11 +22,12 @@ import {
   tag,
   user,
 } from "../db/schema";
-import type { Enqueue } from "../queue/boss";
+import { type Enqueue, enqueue } from "../queue/boss";
 import { getStorage, type Storage } from "../storage/s3";
 import { audit } from "./audit";
 import { ensureCategory } from "./categories";
 import { AppError } from "./errors";
+import { enqueueKitRebuilds } from "./kits";
 import type {
   CreateModelInput,
   ListModelsQuery,
@@ -34,6 +36,9 @@ import type {
 import { toSlug } from "./slug";
 import { normalizeTags, setModelTags } from "./tags";
 import type { Actor, Page } from "./types";
+import { managedModelCondition, visibleModelCondition } from "./visibility";
+
+type ModelStatus = (typeof model.$inferSelect)["status"];
 
 const GET_URL_SECONDS = 300;
 const VIEW_URL_SECONDS = 900;
@@ -116,25 +121,28 @@ export async function loadVisibleModel(
   const [row] = await db
     .select()
     .from(model)
-    .where(idOrSlugCondition(idOrSlug));
-  const visible =
-    row &&
-    (canManage(viewer, row.ownerId) ||
-      (row.status === "ready" && row.deletedAt === null));
-  if (!visible) throw new AppError("not_found", "Model not found");
+    .where(
+      and(
+        idOrSlugCondition(idOrSlug),
+        or(
+          managedModelCondition(viewer),
+          visibleModelCondition(viewer, { link: true }),
+        ),
+      ),
+    );
+  if (!row) throw new AppError("not_found", "Model not found");
   return row;
 }
 
 /**
- * Loads a model that the actor may edit. A deleted model counts as missing.
- * A model that exists but belongs to another user is `forbidden`.
+ * Loads a model that the actor owns or administers, for any key permission.
+ * A deleted model counts as missing. A model of another user is `forbidden`.
  */
-export async function loadManagedModel(
+export async function loadOwnedModel(
   db: Db | Tx,
   actor: Actor,
   idOrSlug: string,
 ) {
-  assertCanWrite(actor);
   const [row] = await db
     .select()
     .from(model)
@@ -144,6 +152,16 @@ export async function loadManagedModel(
     throw new AppError("forbidden", "Only the owner or an admin can do this");
   }
   return row;
+}
+
+/** Loads a model that the actor may edit. A read-only key is `forbidden`. */
+export async function loadManagedModel(
+  db: Db | Tx,
+  actor: Actor,
+  idOrSlug: string,
+) {
+  assertCanWrite(actor);
+  return loadOwnedModel(db, actor, idOrSlug);
 }
 
 export async function createModel(
@@ -238,13 +256,16 @@ export async function updateModel(
       { singletonKey: current.id },
     );
   }
+  await enqueueKitRebuilds(db, deps.enqueue, current.id);
   return getModel(db, actor, current.id);
 }
 
+// The default is the shared queue, for callers that do not pass `deps`, such as the report service.
 export async function deleteModel(
   db: Db | Tx,
   actor: Actor,
   idOrSlug: string,
+  deps: { enqueue: Enqueue } = { enqueue },
 ): Promise<void> {
   const current = await loadManagedModel(db, actor, idOrSlug);
   await db
@@ -252,6 +273,7 @@ export async function deleteModel(
     .set({ deletedAt: new Date() })
     .where(eq(model.id, current.id));
   await audit(db, actor, "model.delete", "model", current.id);
+  await enqueueKitRebuilds(db, deps.enqueue, current.id);
 }
 
 export async function setModelHidden(
@@ -259,6 +281,7 @@ export async function setModelHidden(
   actor: Actor,
   idOrSlug: string,
   hidden: boolean,
+  deps: { enqueue: Enqueue } = { enqueue },
 ): Promise<void> {
   assertCanWrite(actor);
   if (actor.role !== "admin") {
@@ -287,6 +310,7 @@ export async function setModelHidden(
     "model",
     current.id,
   );
+  await enqueueKitRebuilds(db, deps.enqueue, current.id);
 }
 
 function basename(key: string): string {
@@ -421,11 +445,11 @@ export async function getModelViewUrl(
 
 type CursorKey = { value: string; id: string };
 
-function encodeCursor(value: string | number, id: string): string {
+export function encodeCursor(value: string | number, id: string): string {
   return Buffer.from(JSON.stringify([String(value), id])).toString("base64url");
 }
 
-function decodeCursor(
+export function decodeCursor(
   cursor: string,
   sort: ListModelsQuery["sort"],
 ): CursorKey {
@@ -461,13 +485,7 @@ export async function listModels(
 
   const conditions: (SQL | undefined)[] = [isNull(model.deletedAt)];
   if (!ownerView) {
-    // An admin also sees hidden models. Everyone else sees ready ones only.
-    conditions.push(
-      viewer?.role === "admin"
-        ? inArray(model.status, ["ready", "hidden"])
-        : eq(model.status, "ready"),
-      eq(model.visibility, "public"),
-    );
+    conditions.push(visibleModelCondition(viewer));
   }
   if (ownerId) conditions.push(eq(model.ownerId, ownerId));
 
@@ -573,7 +591,7 @@ export async function listModels(
   return { items, nextCursor };
 }
 
-export type MyModelRow = {
+export type MyModel = {
   id: string;
   slug: string;
   title: string;
@@ -588,10 +606,22 @@ const MY_MODELS_MAX_LIMIT = 100;
 export async function listMyModels(
   db: Db,
   actor: Actor,
-  opts: { limit?: number } = {},
-): Promise<MyModelRow[]> {
-  const limit = Math.min(Math.max(opts.limit ?? 50, 1), MY_MODELS_MAX_LIMIT);
-  return db
+  query: { status?: ModelStatus; cursor?: string; limit?: number },
+): Promise<Page<MyModel>> {
+  const limit = Math.min(Math.max(query.limit ?? 50, 1), MY_MODELS_MAX_LIMIT);
+  const conditions: (SQL | undefined)[] = [
+    eq(model.ownerId, actor.userId),
+    isNull(model.deletedAt),
+    query.status ? eq(model.status, query.status) : undefined,
+  ];
+  if (query.cursor) {
+    const c = decodeCursor(query.cursor, "newest");
+    conditions.push(
+      sql`(${model.createdAt}, ${model.id}) < (${c.value}::timestamptz, ${c.id}::uuid)`,
+    );
+  }
+  const cursorTs = sql<string>`to_char(${model.createdAt} at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
+  const rows = await db
     .select({
       id: model.id,
       slug: model.slug,
@@ -599,9 +629,54 @@ export async function listMyModels(
       status: model.status,
       visibility: model.visibility,
       updatedAt: model.updatedAt,
+      cursorTs,
     })
     .from(model)
-    .where(and(eq(model.ownerId, actor.userId), isNull(model.deletedAt)))
+    .where(and(...conditions))
     .orderBy(desc(model.createdAt), desc(model.id))
-    .limit(limit);
+    .limit(limit + 1);
+  const page = rows.slice(0, limit);
+  const last = page[page.length - 1];
+  return {
+    items: page.map(({ cursorTs: _cursorTs, ...item }) => item),
+    nextCursor:
+      rows.length > limit && last ? encodeCursor(last.cursorTs, last.id) : null,
+  };
+}
+
+/** Makes a ready media row of the model its thumbnail. Other rows count as missing. */
+export async function setThumbnail(
+  db: Db,
+  actor: Actor,
+  idOrSlug: string,
+  mediaId: string,
+): Promise<void> {
+  const current = await loadManagedModel(db, actor, idOrSlug);
+  checkRateLimit("ownerWrite", actor.userId);
+  if (actor.apiKeyId) checkRateLimit("ownerWrite", `key:${actor.apiKeyId}`);
+  if (!UUID.test(mediaId)) throw new AppError("not_found", "Media not found");
+  await db.transaction(async (tx) => {
+    // The model lock orders this write against `deleteMedia`, so the id never dangles.
+    await tx
+      .select({ id: model.id })
+      .from(model)
+      .where(eq(model.id, current.id))
+      .for("update");
+    const [media] = await tx
+      .select({ id: modelMedia.id })
+      .from(modelMedia)
+      .where(
+        and(
+          eq(modelMedia.id, mediaId),
+          eq(modelMedia.modelId, current.id),
+          eq(modelMedia.status, "ready"),
+        ),
+      );
+    if (!media) throw new AppError("not_found", "Media not found");
+    await tx
+      .update(model)
+      .set({ thumbnailMediaId: media.id, updatedAt: new Date() })
+      .where(eq(model.id, current.id));
+    await audit(tx, actor, "model.thumbnail", "model", current.id);
+  });
 }

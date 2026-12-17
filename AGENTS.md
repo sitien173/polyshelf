@@ -11,9 +11,13 @@ The web UI, the REST API, and the MCP tools are thin adapters. Each one builds a
 These are security and privacy guarantees. The privacy policy at `/privacy` promises them to users, so a change to one needs a policy change too.
 
 - Model notes stay in the database. Embeddings use only the title, description, tags, and prompt.
+- Request notes never go to embeddings, logs, metrics, or external services. Only the requester, the claimer, and admins can read one.
+- A private collection is visible only to its owner and to admins. Unlisted collections need the link. Search returns only public collections.
+- Search snippets are plain text. The API returns `highlights` as character ranges, and the web UI never renders HTML from the database.
 - API keys are stored as a hash and a short prefix. The MCP route and the REST API read a key only from the `Authorization: Bearer` header. The MCP route accepts no session cookie.
 - IP addresses are stored only as salted SHA-256 hashes. Better Auth runs with `disableIpTracking`.
-- Log lines contain no auth headers or API keys.
+- Log lines contain no auth headers, cookies, API keys, or notes.
+- The admin status page shows only the `time`, `level`, `msg`, `route`, and `requestId` fields of a Loki log line. It never shows a raw line.
 - Tests use the fake values in `.env.test` and mock Voyage AI and Google. Keep the real `.env` out of tests and out of any prompt.
 - The server never unpacks ZIP or USDZ uploads.
 
@@ -23,6 +27,9 @@ Integration and e2e tests need the test containers first: `docker compose -f com
 
 ## Gotchas
 
+- Integration tests that render thumbnails need `PLAYWRIGHT_BROWSERS_PATH=0` on a host with a different Chromium build.
+- A kit ZIP build starts 30 s after the last change to the kit or to a member. A download returns status `building` until then.
+- The app reads Loki and Prometheus through `LOKI_URL` and `PROMETHEUS_URL`. A missing or unreachable source shows "unavailable" on its `/admin` Status panel.
 - `pnpm typecheck` runs `next typegen` first. Without it, a fresh checkout has no `next-env.d.ts`, and image imports fail to type.
 - gltf-validator runs with `maxIssues: 0`. A limit counts infos too, and a truncated report drops the `info` block with the vertex count.
 - Base UI menus need `DropdownMenuLabel` inside `DropdownMenuGroup`. Otherwise the menu throws Base UI error #31 at runtime, and typecheck does not catch it.

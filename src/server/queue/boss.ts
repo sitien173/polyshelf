@@ -1,5 +1,6 @@
 import { PgBoss } from "pg-boss";
 import { getEnv } from "@/lib/env";
+import { errorSummary, logger } from "@/server/observability/logger";
 import type { JobPayloads } from "./jobs";
 
 let started: Promise<PgBoss> | undefined;
@@ -7,7 +8,9 @@ let started: Promise<PgBoss> | undefined;
 export function getBoss(): Promise<PgBoss> {
   started ??= (async () => {
     const boss = new PgBoss(getEnv().DATABASE_URL);
-    boss.on("error", (error) => console.error("pg-boss error", error.message));
+    boss.on("error", (error) =>
+      logger.error({ err: errorSummary(error) }, "pg-boss error"),
+    );
     await boss.start();
     return boss;
   })().catch((error) => {
@@ -29,6 +32,7 @@ const queues = new Set<string>();
 const KEYED_QUEUES = new Set<keyof JobPayloads>([
   "embed-model",
   "validate-upload",
+  "build-kit-zip",
 ]);
 
 /**
@@ -36,12 +40,15 @@ const KEYED_QUEUES = new Set<keyof JobPayloads>([
  * the policy and the retry settings of a queue stay the same on both sides.
  * Voyage AI failures retry 5 times with exponential backoff from 30 seconds.
  * A transient storage error in validate-upload retries 3 times from 10 seconds.
+ * A kit ZIP build of 2 GiB can run longer than the default 15 minutes, so
+ * build-kit-zip may be active for 1 hour. It retries twice from 60 seconds.
  */
 export function queueOptions(name: string): {
   policy?: "short";
   retryLimit?: number;
   retryDelay?: number;
   retryBackoff?: boolean;
+  expireInSeconds?: number;
 } {
   return {
     ...(KEYED_QUEUES.has(name as keyof JobPayloads)
@@ -53,13 +60,21 @@ export function queueOptions(name: string): {
     ...(name === "validate-upload"
       ? { retryLimit: 3, retryDelay: 10, retryBackoff: true }
       : {}),
+    ...(name === "build-kit-zip"
+      ? {
+          retryLimit: 2,
+          retryDelay: 60,
+          retryBackoff: true,
+          expireInSeconds: 3600,
+        }
+      : {}),
   };
 }
 
 export async function enqueue<N extends keyof JobPayloads>(
   name: N,
   payload: JobPayloads[N],
-  opts?: { singletonKey?: string },
+  opts?: { singletonKey?: string; startAfter?: number },
 ): Promise<void> {
   const boss = await getBoss();
   if (!queues.has(name)) {

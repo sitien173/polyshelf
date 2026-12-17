@@ -218,4 +218,19 @@ test.describe("admin", () => {
     );
     expect(audit.map((row) => row.action)).toEqual(["category.merge"]);
   });
+
+  test("the status tab shows unavailable for Loki and Prometheus", async ({
+    page,
+  }) => {
+    await loginAs(page, ADMIN);
+    await page.goto("/admin");
+    await page.getByRole("tab", { name: "Status" }).click();
+    await expect(page.getByRole("heading", { name: "Queues" })).toBeVisible();
+    for (const title of ["Recent errors", "Voyage usage, 24 hours"]) {
+      const section = page.locator("section", {
+        has: page.getByRole("heading", { name: title }),
+      });
+      await expect(section.getByText("unavailable")).toBeVisible();
+    }
+  });
 });

@@ -5,7 +5,7 @@ import { createUploadInput } from "@/server/services/schemas";
 import { getStorage } from "@/server/storage/s3";
 
 export const POST = apiRoute<{ id: string }>(
-  { auth: "write" },
+  { auth: "write", route: "/api/v1/models/:id/files" },
   async ({ req, actor, params }) => {
     const input = createUploadInput.parse(await req.json());
     const created = await createUpload(

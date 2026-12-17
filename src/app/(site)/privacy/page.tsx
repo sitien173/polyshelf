@@ -44,6 +44,21 @@ const sections: LegalSection[] = [
           reports that you submit.
         </li>
         <li>
+          <strong>Request notes.</strong> A model request can hold a private
+          note. Only the requester, the person who claimed the request, and
+          admins can read it.
+        </li>
+        <li>
+          <strong>Request images.</strong> A model request can hold up to 5
+          reference images. We check each image and store it again as a WebP
+          file.
+        </li>
+        <li>
+          <strong>Server logs.</strong> Our servers log each request with its
+          method, route, status, and duration. Log lines do not hold
+          authorization headers, cookies, API keys, or notes.
+        </li>
+        <li>
           <strong>Activity records.</strong> Download events, uploads, admin
           actions, and API key usage, linked to your account.
         </li>
@@ -89,7 +104,8 @@ const sections: LegalSection[] = [
             our own database on our server. We also store the sign-in tokens
             that Google returns. We use them only to complete sign-in, and we do
             not use them to call other Google APIs. All traffic uses HTTPS, and
-            only the operator can access the server.
+            only the operator can access the server. Server logs never hold
+            session cookies or authorization headers.
           </li>
           <li>
             <strong>Who we share it with.</strong> We do not sell, rent, or
@@ -138,12 +154,19 @@ const sections: LegalSection[] = [
     id: "public",
     title: "5. What other people can see",
     body: (
-      <p>
-        Public and unlisted models show your display name with the model,
-        together with its title, description, tags, prompt, notes, images, and
-        files. Anyone with the link can see an unlisted model. Do not put
-        personal or confidential data in these fields.
-      </p>
+      <>
+        <p>
+          Public and unlisted models show your display name with the model,
+          together with its title, description, tags, prompt, notes, images, and
+          files. Anyone with the link can see an unlisted model. Do not put
+          personal or confidential data in these fields.
+        </p>
+        <p>
+          Anyone can see a model request with its title, prompt, and reference
+          images. The note of a request stays private. Only the requester, the
+          claimer, and admins can see it.
+        </p>
+      </>
     ),
   },
   {

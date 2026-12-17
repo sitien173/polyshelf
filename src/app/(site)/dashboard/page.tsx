@@ -5,12 +5,14 @@ import { ApiKeys } from "@/components/dashboard/api-keys";
 import { MyModels } from "@/components/dashboard/my-models";
 import { RequestList } from "@/components/requests/request-list";
 import { getEnv } from "@/lib/env";
+import { requestView } from "@/server/api/openapi";
 import { getWebActor } from "@/server/auth/actor";
 import { getDb } from "@/server/db/client";
 import { listApiKeys } from "@/server/services/api-keys";
 import { listCategories } from "@/server/services/categories";
 import { listMyModels } from "@/server/services/models";
 import { listRequests } from "@/server/services/requests";
+import { getStorage } from "@/server/storage/s3";
 
 export const metadata: Metadata = { title: "Dashboard" };
 
@@ -22,12 +24,16 @@ export default async function DashboardPage() {
   if (!actor) redirect(`/?signin=1&next=${encodeURIComponent("/dashboard")}`);
   const db = getDb();
   const [models, requests, keys, categories] = await Promise.all([
-    listMyModels(db, actor, { limit: 100 }),
+    listMyModels(db, actor, { limit: 100 }).then((page) => page.items),
     listRequests(db, { mine: actor }),
     listApiKeys(actor),
     listCategories(db),
   ]);
   const categoryNames = new Map(categories.map((c) => [c.id, c.name]));
+  // The view adds the images, and the note only for a viewer who may read it.
+  const views = await Promise.all(
+    requests.items.map((r) => requestView(r, actor, getStorage(), db)),
+  );
   const mcpUrl = `${new URL(getEnv().BETTER_AUTH_URL).origin}/api/mcp`;
 
   return (
@@ -60,7 +66,7 @@ export default async function DashboardPage() {
             readyModels={models
               .filter((m) => m.status === "ready")
               .map((m) => ({ id: m.id, title: m.title }))}
-            requests={requests.items.map((r) => ({
+            requests={views.map((r) => ({
               id: r.id,
               title: r.title,
               prompt: r.prompt,
@@ -72,6 +78,8 @@ export default async function DashboardPage() {
                 ? (categoryNames.get(r.categoryId) ?? null)
                 : null,
               createdAt: r.createdAt.toISOString(),
+              note: r.note ?? null,
+              images: r.images.map(({ id, url }) => ({ id, url })),
             }))}
           />
         </Tabs.Panel>

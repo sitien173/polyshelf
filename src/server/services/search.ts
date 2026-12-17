@@ -23,10 +23,24 @@ import {
   tag,
   user,
 } from "../db/schema";
+import { errorSummary, logger } from "../observability/logger";
+import { metrics } from "../observability/metrics";
 import { getStorage } from "../storage/s3";
 import { EMBED_MODEL, getQueryEmbedding } from "./embeddings";
-import { AppError } from "./errors";
 import { loadVisibleModel, type ModelCard } from "./models";
+import {
+  decodeSearchOffset,
+  encodeSearchOffset,
+  type Highlighted,
+  headlineOf,
+  type ParsedSearch,
+  parseSearchQuery,
+  pickHighlight,
+  rankOf,
+  SEARCH_CANDIDATES,
+  searchPageLimit,
+  tsqueryOf,
+} from "./search-query";
 import { toSlug } from "./slug";
 import type { Actor } from "./types";
 
@@ -38,12 +52,11 @@ export type SearchQuery = {
   cursor?: string;
 };
 
-const CANDIDATES = 50;
-const DEFAULT_LIMIT = 20;
-const MAX_LIMIT = 50;
+const CANDIDATES = SEARCH_CANDIDATES;
 const MAX_RELATED = 24;
 const GET_URL_SECONDS = 300;
-const SIMILARITY_MIN = 0.3;
+// Lower than the Postgres default of 0.6, so one wrong letter in a long word still matches.
+const WORD_SIMILARITY_MIN = 0.5;
 
 /** Reciprocal Rank Fusion. An id scores the sum of 1 / (k + rank) over the lists. */
 export function rrfMerge(lists: string[][], k = 60): string[] {
@@ -99,32 +112,80 @@ async function filterConditions(
   return conditions;
 }
 
+/**
+ * Rows that the tsquery matches come first, by `ts_rank_cd`. Rows that only the
+ * trigram match finds follow, by similarity. The trigram match needs 3 or more characters.
+ */
 async function lexicalCandidates(
   db: Db,
   conditions: SQL[],
-  q: string,
+  parsed: ParsedSearch & { tsquery: string },
 ): Promise<string[]> {
-  const tsquery = sql`websearch_to_tsquery('simple', ${q})`;
-  const similarity = sql`similarity(${model.title}, ${q})`;
-  const rows = await db
-    .select({ id: model.id })
-    .from(model)
-    .where(
-      and(
-        ...conditions,
-        or(
-          sql`${model.searchTsv} @@ ${tsquery}`,
-          sql`${similarity} > ${SIMILARITY_MIN}`,
+  const tsquery = tsqueryOf(parsed.tsquery);
+  const tsMatch = sql`${model.searchTsv} @@ ${tsquery}`;
+  // The expressions repeat the index expressions, so the trigram indexes apply.
+  const fields = [model.title, model.tagsText, model.description];
+  const text = parsed.trigramText;
+  const unaccented = (value: unknown) => sql`polyshelf_unaccent(${value})`;
+  // A typo match skips rows that hold an excluded term. A phrase or OR gives no trigram text.
+  const excluded = parsed.excludedQuery
+    ? sql`not (${model.searchTsv} @@ ${tsqueryOf(parsed.excludedQuery)})`
+    : undefined;
+  const trigramMatch = text
+    ? and(
+        or(...fields.map((f) => sql`${unaccented(text)} <% ${unaccented(f)}`)),
+        excluded,
+      )
+    : undefined;
+  const similarity = text
+    ? sql`greatest(${sql.join(
+        fields.map(
+          (f) => sql`word_similarity(${unaccented(text)}, ${unaccented(f)})`,
         ),
+        sql`, `,
+      )})`
+    : sql`0::real`;
+  const rows = await db.transaction(async (tx) => {
+    // The value is a constant, so `SET LOCAL` takes no bound parameter.
+    await tx.execute(
+      sql.raw(
+        `SET LOCAL pg_trgm.word_similarity_threshold = ${WORD_SIMILARITY_MIN}`,
       ),
-    )
-    .orderBy(
-      desc(sql`ts_rank_cd(${model.searchTsv}, ${tsquery})`),
-      desc(similarity),
-      asc(model.id),
-    )
-    .limit(CANDIDATES);
+    );
+    return tx
+      .select({ id: model.id })
+      .from(model)
+      .where(and(...conditions, or(tsMatch, trigramMatch)))
+      .orderBy(
+        desc(tsMatch),
+        desc(rankOf(model.searchTsv, parsed.tsquery)),
+        desc(similarity),
+        asc(model.id),
+      )
+      .limit(CANDIDATES);
+  });
   return rows.map((r) => r.id);
+}
+
+/** The first of title, description, and tags that holds a match, for each id. */
+async function loadHighlights(
+  db: Db,
+  conditions: SQL[],
+  ids: string[],
+  tsquery: string | null,
+): Promise<Map<string, Highlighted>> {
+  // An exclusion-only query has no word to mark.
+  if (ids.length === 0 || !tsquery) return new Map();
+  const rows = await db
+    .select({
+      id: model.id,
+      texts: sql<
+        (string | null)[]
+      >`array[${headlineOf(model.title, tsquery)}, ${headlineOf(model.description, tsquery)}, ${headlineOf(model.tagsText, tsquery)}]`,
+    })
+    .from(model)
+    .where(and(inArray(model.id, ids), ...conditions));
+  return new Map(rows.map((r) => [r.id, pickHighlight(r.texts)]));
 }
 
 /**
@@ -160,7 +221,11 @@ function basename(key: string): string {
 }
 
 /** Builds cards for the ids and keeps the order of the ids. */
-async function loadCards(db: Db, ids: string[]): Promise<ModelCard[]> {
+async function loadCards(
+  db: Db,
+  conditions: SQL[],
+  ids: string[],
+): Promise<ModelCard[]> {
   if (ids.length === 0) return [];
   const rows = await db
     .select({
@@ -183,7 +248,8 @@ async function loadCards(db: Db, ids: string[]): Promise<ModelCard[]> {
         eq(modelMedia.status, "ready"),
       ),
     )
-    .where(inArray(model.id, ids));
+    // The conditions repeat the ranking rules, so a model that changed since then drops out.
+    .where(and(inArray(model.id, ids), ...conditions));
   const byId = new Map(rows.map((r) => [r.id, r]));
   const storage = getStorage();
   const cards: ModelCard[] = [];
@@ -212,23 +278,6 @@ async function loadCards(db: Db, ids: string[]): Promise<ModelCard[]> {
   return cards;
 }
 
-function decodeOffset(cursor: string): number {
-  try {
-    const parsed = JSON.parse(Buffer.from(cursor, "base64url").toString());
-    if (
-      Array.isArray(parsed) &&
-      Number.isInteger(parsed[0]) &&
-      parsed[0] >= 0 &&
-      parsed[0] <= 2 * CANDIDATES
-    ) {
-      return parsed[0];
-    }
-  } catch {
-    // Falls through to the error below.
-  }
-  throw new AppError("invalid_input", "Invalid cursor");
-}
-
 /**
  * Hybrid search. The lexical and vector lists merge with RRF. Without a query
  * vector the result is the lexical list and the mode is `lexical`. The route
@@ -238,25 +287,44 @@ export async function searchModels(
   db: Db,
   viewer: Actor | null,
   query: SearchQuery,
-): Promise<{
-  mode: "hybrid" | "lexical";
-  items: ModelCard[];
-  nextCursor: string | null;
-}> {
-  const offset = query.cursor ? decodeOffset(query.cursor) : 0;
-  const limit = Math.min(Math.max(query.limit ?? DEFAULT_LIMIT, 1), MAX_LIMIT);
-  const q = query.q.trim();
-  const conditions = await filterConditions(db, viewer, query);
-  if (!q || !conditions)
-    return { mode: "lexical", items: [], nextCursor: null };
+): Promise<SearchResult> {
+  const end = metrics.searchDuration.startTimer({ kind: "models" });
+  try {
+    return await runSearchModels(db, viewer, query);
+  } finally {
+    end();
+  }
+}
 
-  const vector = await getQueryEmbedding(q);
+type SearchResult = {
+  mode: "hybrid" | "lexical";
+  items: (ModelCard & Highlighted)[];
+  nextCursor: string | null;
+};
+
+async function runSearchModels(
+  db: Db,
+  viewer: Actor | null,
+  query: SearchQuery,
+): Promise<SearchResult> {
+  const offset = query.cursor ? decodeSearchOffset(query.cursor) : 0;
+  const limit = searchPageLimit(query.limit);
+  const q = query.q.trim();
+  const parsed = parseSearchQuery(q);
+  const conditions = await filterConditions(db, viewer, query);
+  // A query with no usable word gives an empty page, and no Voyage AI call.
+  if (!q || !conditions || !parsed.tsquery)
+    return { mode: "lexical", items: [], nextCursor: null };
+  const tsquery = parsed.tsquery;
+
+  // A query with only exclusions has no meaning to embed, and vectors cannot honor an exclusion.
+  const vector = parsed.headlineQuery ? await getQueryEmbedding(q) : null;
   const [lexical, semantic] = await Promise.all([
-    lexicalCandidates(db, conditions, q),
+    lexicalCandidates(db, conditions, { ...parsed, tsquery }),
     vector
       ? vectorCandidates(db, conditions, vector, CANDIDATES).catch(
           (error: unknown) => {
-            console.error("vector search failed:", (error as Error).message);
+            logger.error({ err: errorSummary(error) }, "vector search failed");
             return null;
           },
         )
@@ -264,11 +332,22 @@ export async function searchModels(
   ]);
 
   const merged = semantic ? rrfMerge([semantic, lexical]) : lexical;
-  const items = await loadCards(db, merged.slice(offset, offset + limit));
+  const pageIds = merged.slice(offset, offset + limit);
+  const [cards, highlights] = await Promise.all([
+    loadCards(db, visibleConditions(viewer), pageIds),
+    loadHighlights(
+      db,
+      visibleConditions(viewer),
+      pageIds,
+      parsed.headlineQuery,
+    ),
+  ]);
+  const items = cards.map((card) => ({
+    ...card,
+    ...(highlights.get(card.id) ?? { snippet: null, highlights: [] }),
+  }));
   const nextCursor =
-    merged.length > offset + limit
-      ? Buffer.from(JSON.stringify([offset + limit])).toString("base64url")
-      : null;
+    merged.length > offset + limit ? encodeSearchOffset(offset + limit) : null;
   return { mode: semantic ? "hybrid" : "lexical", items, nextCursor };
 }
 
@@ -321,5 +400,5 @@ export async function relatedModels(
       .limit(limit - ids.length);
     ids.push(...rows.map((r) => r.id));
   }
-  return loadCards(db, ids);
+  return loadCards(db, conditions, ids);
 }

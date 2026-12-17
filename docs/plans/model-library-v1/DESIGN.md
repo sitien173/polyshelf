@@ -51,6 +51,7 @@ Build a self-hosted web app to store, manage, search, preview, and download 3D m
 
 **Invariants:**
 - Notes never go into embeddings and never go to an external service.
+- Request notes follow the same rule. They also stay out of logs and metrics. Only the requester, the claimer, and admins can read one.
 - API keys are stored only as hashes. A key is shown once, at creation.
 - The MCP route accepts API keys only. It does not accept session cookies.
 - The system does not store raw IP addresses.

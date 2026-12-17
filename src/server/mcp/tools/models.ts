@@ -19,7 +19,7 @@ export function registerModelTools(
 ): void {
   define(
     "search_models",
-    "Find models by a natural language query. Use it when you know what the model looks like but not its name.",
+    "Find models by a natural language query. Use it when you know what the model looks like but not its name. It ignores accents and matches partial words and small typos. Each result has a snippet and highlight ranges as [start, end) indices in the snippet.",
     searchQuery.extend({ tags: z.array(z.string().min(1)).optional() }),
     (input) => searchModels(db, actor, input),
   );

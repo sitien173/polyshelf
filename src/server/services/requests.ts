@@ -1,12 +1,13 @@
-import { and, desc, eq, type SQL, sql } from "drizzle-orm";
+import { and, asc, desc, eq, type SQL, sql } from "drizzle-orm";
 import { checkRateLimit } from "../auth/rate-limit";
-import type { Db } from "../db/client";
+import type { Db, Tx } from "../db/client";
 import type { requestStatus } from "../db/schema";
-import { modelRequest } from "../db/schema";
+import { modelRequest, requestMedia } from "../db/schema";
 import { audit } from "./audit";
 import { ensureCategory } from "./categories";
 import { AppError } from "./errors";
 import { assertCanWrite, loadManagedModel } from "./models";
+import type { CreateRequestInput } from "./schemas";
 import type { Actor, Page } from "./types";
 
 export type ModelRequest = typeof modelRequest.$inferSelect;
@@ -17,9 +18,9 @@ const DEFAULT_LIMIT = 24;
 const MAX_LIMIT = 60;
 
 export async function createRequest(
-  db: Db,
+  db: Db | Tx,
   actor: Actor,
-  input: { title: string; prompt: string; category?: string },
+  input: Omit<CreateRequestInput, "images">,
 ): Promise<ModelRequest> {
   assertCanWrite(actor);
   checkRateLimit("request", actor.userId);
@@ -27,7 +28,7 @@ export async function createRequest(
   const title = input.title.trim();
   if (!title) throw new AppError("invalid_input", "A title is required");
   const categoryRow = input.category
-    ? await ensureCategory(db, actor, input.category)
+    ? await ensureCategory(db as Db, actor, input.category)
     : null;
   const [created] = await db
     .insert(modelRequest)
@@ -36,6 +37,7 @@ export async function createRequest(
       apiKeyId: actor.apiKeyId,
       title,
       prompt: input.prompt,
+      note: input.note ?? "",
       categoryId: categoryRow?.id ?? null,
     })
     .returning();
@@ -186,4 +188,31 @@ export async function cancelRequest(
   if (!cancelled) throw new AppError("conflict", "Request is already closed");
   await audit(db, actor, "request.cancel", "request", cancelled.id);
   return cancelled;
+}
+
+/** Only the requester, the claimer, and admins see the note of a request. */
+export function canSeeRequestNote(
+  row: ModelRequest,
+  viewer: Actor | null,
+): boolean {
+  if (!viewer) return false;
+  return (
+    viewer.role === "admin" ||
+    viewer.userId === row.requesterId ||
+    (row.claimedBy !== null && viewer.userId === row.claimedBy)
+  );
+}
+
+/** Lists the ready images of a request in display order. */
+export async function listReadyRequestImages(db: Db, requestId: string) {
+  return db
+    .select()
+    .from(requestMedia)
+    .where(
+      and(
+        eq(requestMedia.requestId, requestId),
+        eq(requestMedia.status, "ready"),
+      ),
+    )
+    .orderBy(asc(requestMedia.sort), asc(requestMedia.id));
 }

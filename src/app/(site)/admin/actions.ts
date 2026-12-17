@@ -3,10 +3,13 @@
 import { z } from "zod";
 import { getWebActor } from "@/server/auth/actor";
 import { getDb } from "@/server/db/client";
+import { errorSummary, logger } from "@/server/observability/logger";
+import { enqueue } from "@/server/queue/boss";
 import { mergeCategories } from "@/server/services/categories";
 import { AppError, type AppErrorCode } from "@/server/services/errors";
 import { setModelHidden } from "@/server/services/models";
 import { resolveReport } from "@/server/services/reports";
+import { retryFailedJob } from "@/server/services/system-status";
 import type { Actor } from "@/server/services/types";
 import { setUserRole } from "@/server/services/users";
 
@@ -25,7 +28,7 @@ async function run(
     if (error instanceof AppError) {
       return { ok: false, code: error.code, message: error.message };
     }
-    console.error(error);
+    logger.error({ err: errorSummary(error) }, "server action failed");
     return {
       ok: false,
       code: "internal",
@@ -64,6 +67,7 @@ export async function setModelHiddenAction(
       actor,
       parse(z.string().trim().min(1), slug),
       parse(z.boolean(), hidden),
+      { enqueue },
     ),
   );
 }
@@ -92,6 +96,20 @@ export async function mergeCategoriesAction(
       actor,
       parse(z.string().min(1), fromId),
       parse(z.string().min(1), intoId),
+    ),
+  );
+}
+
+export async function retryFailedJobAction(
+  queue: unknown,
+  jobId: unknown,
+): Promise<ActionResult<null>> {
+  return run((actor) =>
+    retryFailedJob(
+      getDb(),
+      actor,
+      parse(z.string().min(1), queue),
+      parse(z.string().min(1), jobId),
     ),
   );
 }

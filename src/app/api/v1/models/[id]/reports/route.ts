@@ -4,7 +4,7 @@ import { createReport } from "@/server/services/reports";
 import { reportInput } from "@/server/services/schemas";
 
 export const POST = apiRoute<{ id: string }>(
-  { auth: "write" },
+  { auth: "write", route: "/api/v1/models/:id/reports" },
   async ({ req, actor, params }) => {
     const input = reportInput.parse(await req.json());
     await createReport(

@@ -3,6 +3,7 @@ import { and, eq, isNull } from "drizzle-orm";
 import { getEnv } from "@/lib/env";
 import type { Db } from "@/server/db/client";
 import { model, modelFile, modelMedia } from "@/server/db/schema";
+import { errorSummary, logger } from "@/server/observability/logger";
 import type { JobPayloads } from "@/server/queue/jobs";
 import type { Storage } from "@/server/storage/s3";
 import { renderThumbnail } from "../render/thumbnail";
@@ -77,6 +78,9 @@ export async function renderThumbnailJob(
     // A concurrent job set a thumbnail first, so this object has no row.
     if (!stored) await storage.remove(key);
   } catch (error) {
-    console.error("render-thumbnail failed", payload.modelId, String(error));
+    logger.error(
+      { modelId: payload.modelId, err: errorSummary(error) },
+      "render-thumbnail failed",
+    );
   }
 }
