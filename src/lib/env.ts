@@ -22,16 +22,22 @@ const envSchema = z.object({
   S3_SECRET_ACCESS_KEY: z.string().min(1),
   S3_BUCKET: z.string().min(1),
   VOYAGE_API_KEY: z.string().min(1).optional(),
+  LOKI_URL: z.url().optional(),
+  PROMETHEUS_URL: z.url().optional(),
   IP_HASH_SALT: z.string().min(1),
   MAX_GLB_BYTES: z.coerce.number().int().positive().default(209715200),
   MAX_EXTRA_FILE_BYTES: z.coerce.number().int().positive().default(209715200),
   MAX_IMAGE_BYTES: z.coerce.number().int().positive().default(20971520),
+  MAX_KIT_ZIP_BYTES: z.coerce.number().int().positive().default(2147483648),
   USER_STORAGE_CAP_BYTES: z.coerce
     .number()
     .int()
     .positive()
     .default(5368709120),
   USER_DAILY_UPLOADS: z.coerce.number().int().positive().default(50),
+  LOG_LEVEL: z
+    .enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"])
+    .default("info"),
   TEST_AUTH: z
     .string()
     .optional()

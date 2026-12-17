@@ -10,7 +10,7 @@ import { getStorage } from "@/server/storage/s3";
  * The route accepts a Bearer API key only and never a session cookie.
  */
 const handle = apiRoute<Record<string, never>>(
-  { auth: "read", channel: "mcp" },
+  { auth: "read", channel: "mcp", route: "/api/mcp" },
   async ({ req, actor }) => {
     const server = createMcpServer({
       actor: actor as NonNullable<typeof actor>,

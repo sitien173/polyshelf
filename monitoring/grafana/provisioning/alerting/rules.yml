@@ -1,0 +1,287 @@
+apiVersion: 1
+
+groups:
+  - orgId: 1
+    name: polyshelf
+    folder: Polyshelf
+    interval: 1m
+    rules:
+      - {
+          "uid": "alert-target-down",
+          "title": "Target down or not ready",
+          "condition": "C",
+          "for": "2m",
+          "noDataState": "Alerting",
+          "execErrState": "Alerting",
+          "annotations":
+            {
+              "summary": "A scrape target is down, or a readiness check fails.",
+            },
+          "labels": { "severity": "critical" },
+          "data":
+            [
+              {
+                "refId": "A",
+                "relativeTimeRange": { "from": 600, "to": 0 },
+                "datasourceUid": "prometheus",
+                "model":
+                  {
+                    "refId": "A",
+                    "expr": '(1 - up{job=~"app|worker|node-exporter"}) or (1 - polyshelf_ready)',
+                    "instant": true,
+                    "intervalMs": 1000,
+                    "maxDataPoints": 43200,
+                  },
+              },
+              {
+                "refId": "B",
+                "relativeTimeRange": { "from": 600, "to": 0 },
+                "datasourceUid": "__expr__",
+                "model":
+                  {
+                    "refId": "B",
+                    "type": "reduce",
+                    "expression": "A",
+                    "reducer": "last",
+                    "settings": { "mode": "dropNN" },
+                    "datasource": { "type": "__expr__", "uid": "__expr__" },
+                  },
+              },
+              {
+                "refId": "C",
+                "relativeTimeRange": { "from": 600, "to": 0 },
+                "datasourceUid": "__expr__",
+                "model":
+                  {
+                    "refId": "C",
+                    "type": "threshold",
+                    "expression": "B",
+                    "conditions":
+                      [{ "evaluator": { "type": "gt", "params": [0] } }],
+                    "datasource": { "type": "__expr__", "uid": "__expr__" },
+                  },
+              },
+            ],
+        }
+      - {
+          "uid": "alert-5xx-ratio",
+          "title": "High 5xx ratio",
+          "condition": "C",
+          "for": "5m",
+          "noDataState": "OK",
+          "execErrState": "Alerting",
+          "annotations":
+            { "summary": "More than 5% of HTTP requests return 5xx." },
+          "labels": { "severity": "critical" },
+          "data":
+            [
+              {
+                "refId": "A",
+                "relativeTimeRange": { "from": 600, "to": 0 },
+                "datasourceUid": "prometheus",
+                "model":
+                  {
+                    "refId": "A",
+                    "expr": 'sum(rate(polyshelf_http_request_duration_seconds_count{status=~"5.."}[5m])) / sum(rate(polyshelf_http_request_duration_seconds_count[5m]))',
+                    "instant": true,
+                    "intervalMs": 1000,
+                    "maxDataPoints": 43200,
+                  },
+              },
+              {
+                "refId": "B",
+                "relativeTimeRange": { "from": 600, "to": 0 },
+                "datasourceUid": "__expr__",
+                "model":
+                  {
+                    "refId": "B",
+                    "type": "reduce",
+                    "expression": "A",
+                    "reducer": "last",
+                    "settings": { "mode": "dropNN" },
+                    "datasource": { "type": "__expr__", "uid": "__expr__" },
+                  },
+              },
+              {
+                "refId": "C",
+                "relativeTimeRange": { "from": 600, "to": 0 },
+                "datasourceUid": "__expr__",
+                "model":
+                  {
+                    "refId": "C",
+                    "type": "threshold",
+                    "expression": "B",
+                    "conditions":
+                      [{ "evaluator": { "type": "gt", "params": [0.05] } }],
+                    "datasource": { "type": "__expr__", "uid": "__expr__" },
+                  },
+              },
+            ],
+        }
+      - {
+          "uid": "alert-oldest-job",
+          "title": "Oldest queued job too old",
+          "condition": "C",
+          "for": "1m",
+          "noDataState": "OK",
+          "execErrState": "Alerting",
+          "annotations":
+            { "summary": "A job waits in a queue for more than 15 minutes." },
+          "labels": { "severity": "critical" },
+          "data":
+            [
+              {
+                "refId": "A",
+                "relativeTimeRange": { "from": 600, "to": 0 },
+                "datasourceUid": "prometheus",
+                "model":
+                  {
+                    "refId": "A",
+                    "expr": "max by (queue) (polyshelf_queue_oldest_job_age_seconds)",
+                    "instant": true,
+                    "intervalMs": 1000,
+                    "maxDataPoints": 43200,
+                  },
+              },
+              {
+                "refId": "B",
+                "relativeTimeRange": { "from": 600, "to": 0 },
+                "datasourceUid": "__expr__",
+                "model":
+                  {
+                    "refId": "B",
+                    "type": "reduce",
+                    "expression": "A",
+                    "reducer": "last",
+                    "settings": { "mode": "dropNN" },
+                    "datasource": { "type": "__expr__", "uid": "__expr__" },
+                  },
+              },
+              {
+                "refId": "C",
+                "relativeTimeRange": { "from": 600, "to": 0 },
+                "datasourceUid": "__expr__",
+                "model":
+                  {
+                    "refId": "C",
+                    "type": "threshold",
+                    "expression": "B",
+                    "conditions":
+                      [{ "evaluator": { "type": "gt", "params": [900] } }],
+                    "datasource": { "type": "__expr__", "uid": "__expr__" },
+                  },
+              },
+            ],
+        }
+      - {
+          "uid": "alert-job-failed",
+          "title": "Job failed for good",
+          "condition": "C",
+          "for": "0s",
+          "noDataState": "OK",
+          "execErrState": "Alerting",
+          "annotations":
+            {
+              "summary": "A job of a queue failed for the last time in the last 10 minutes.",
+            },
+          "labels": { "severity": "critical" },
+          "data":
+            [
+              {
+                "refId": "A",
+                "relativeTimeRange": { "from": 600, "to": 0 },
+                "datasourceUid": "prometheus",
+                "model":
+                  {
+                    "refId": "A",
+                    "expr": "sum by (queue) (increase(polyshelf_job_failures_total[10m]))",
+                    "instant": true,
+                    "intervalMs": 1000,
+                    "maxDataPoints": 43200,
+                  },
+              },
+              {
+                "refId": "B",
+                "relativeTimeRange": { "from": 600, "to": 0 },
+                "datasourceUid": "__expr__",
+                "model":
+                  {
+                    "refId": "B",
+                    "type": "reduce",
+                    "expression": "A",
+                    "reducer": "last",
+                    "settings": { "mode": "dropNN" },
+                    "datasource": { "type": "__expr__", "uid": "__expr__" },
+                  },
+              },
+              {
+                "refId": "C",
+                "relativeTimeRange": { "from": 600, "to": 0 },
+                "datasourceUid": "__expr__",
+                "model":
+                  {
+                    "refId": "C",
+                    "type": "threshold",
+                    "expression": "B",
+                    "conditions":
+                      [{ "evaluator": { "type": "gt", "params": [0] } }],
+                    "datasource": { "type": "__expr__", "uid": "__expr__" },
+                  },
+              },
+            ],
+        }
+      - {
+          "uid": "alert-disk-low",
+          "title": "Host disk low",
+          "condition": "C",
+          "for": "5m",
+          "noDataState": "OK",
+          "execErrState": "Alerting",
+          "annotations":
+            { "summary": "The root filesystem has less than 15% free." },
+          "labels": { "severity": "critical" },
+          "data":
+            [
+              {
+                "refId": "A",
+                "relativeTimeRange": { "from": 600, "to": 0 },
+                "datasourceUid": "prometheus",
+                "model":
+                  {
+                    "refId": "A",
+                    "expr": 'min(node_filesystem_avail_bytes{mountpoint="/"} / node_filesystem_size_bytes{mountpoint="/"})',
+                    "instant": true,
+                    "intervalMs": 1000,
+                    "maxDataPoints": 43200,
+                  },
+              },
+              {
+                "refId": "B",
+                "relativeTimeRange": { "from": 600, "to": 0 },
+                "datasourceUid": "__expr__",
+                "model":
+                  {
+                    "refId": "B",
+                    "type": "reduce",
+                    "expression": "A",
+                    "reducer": "last",
+                    "settings": { "mode": "dropNN" },
+                    "datasource": { "type": "__expr__", "uid": "__expr__" },
+                  },
+              },
+              {
+                "refId": "C",
+                "relativeTimeRange": { "from": 600, "to": 0 },
+                "datasourceUid": "__expr__",
+                "model":
+                  {
+                    "refId": "C",
+                    "type": "threshold",
+                    "expression": "B",
+                    "conditions":
+                      [{ "evaluator": { "type": "lt", "params": [0.15] } }],
+                    "datasource": { "type": "__expr__", "uid": "__expr__" },
+                  },
+              },
+            ],
+        }

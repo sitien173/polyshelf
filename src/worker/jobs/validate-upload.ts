@@ -1,17 +1,20 @@
-import { createHash } from "node:crypto";
-import { and, eq, isNull } from "drizzle-orm";
+import { createHash, randomUUID } from "node:crypto";
+import { and, eq, exists, isNotNull, isNull, sql } from "drizzle-orm";
 import { getEnv } from "@/lib/env";
 import type { Db } from "@/server/db/client";
 import {
   model,
   modelFile,
   modelMedia,
+  requestMedia,
   type ModelStats as StoredStats,
 } from "@/server/db/schema";
+import { errorSummary, logger } from "@/server/observability/logger";
 import type { Enqueue } from "@/server/queue/boss";
 import type { JobPayloads } from "@/server/queue/jobs";
 import { AppError } from "@/server/services/errors";
 import { promoteValidatedFile } from "@/server/services/files";
+import { enqueueKitRebuilds } from "@/server/services/kits";
 import { ObjectTooLargeError, type Storage } from "@/server/storage/s3";
 import { sniffFile } from "../files/sniff";
 import { glbStats } from "../glb/stats";
@@ -20,6 +23,8 @@ import { reencodeImage } from "../images";
 
 type Deps = { db: Db; storage: Storage; enqueue: Enqueue };
 type Payload = JobPayloads["validate-upload"];
+type ModelPayload = Extract<Payload, { modelId: string }>;
+type RequestPayload = Extract<Payload, { requestId: string }>;
 /** The pg-boss attempt. Without it, the call counts as the last attempt. */
 export type Attempt = { retryCount: number; retryLimit: number };
 
@@ -79,7 +84,7 @@ async function removeQuietly(storage: Storage, key: string): Promise<void> {
   try {
     await storage.remove(key);
   } catch (error) {
-    console.error("Could not remove object", key, String(error));
+    logger.error({ key, err: errorSummary(error) }, "Could not remove object");
   }
 }
 
@@ -88,6 +93,9 @@ export async function validateUpload(
   payload: Payload,
   attempt?: Attempt,
 ): Promise<void> {
+  if (payload.target === "request_media") {
+    return validateRequestMedia(deps, payload, attempt);
+  }
   if (payload.target === "media") return validateMedia(deps, payload, attempt);
   return validateFile(deps, payload, attempt);
 }
@@ -108,7 +116,7 @@ async function hasReadyGlb(db: Db, modelId: string): Promise<boolean> {
 
 async function validateFile(
   deps: Deps,
-  payload: Payload,
+  payload: ModelPayload,
   attempt?: Attempt,
 ): Promise<void> {
   const { db, storage, enqueue } = deps;
@@ -151,7 +159,8 @@ async function validateFile(
       error instanceof Rejection
         ? [error.message]
         : [`Processing failed: ${String(error)}`];
-    if (!(error instanceof Rejection)) console.error("validate-upload", error);
+    if (!(error instanceof Rejection))
+      logger.error({ err: errorSummary(error) }, "validate-upload failed");
     const known = report.reasons as string[];
     const rejectedReport = {
       ...report,
@@ -222,7 +231,7 @@ async function validateFile(
       return;
     }
     rethrowUnlessLast(error, attempt);
-    console.error("validate-upload", error);
+    logger.error({ err: errorSummary(error) }, "validate-upload failed");
     await db
       .update(modelFile)
       .set({
@@ -244,29 +253,77 @@ async function validateFile(
 
   // The row is ready. If these steps fail, it keeps the staging key, and the
   // object stays because cleanup skips keys that a ready row uses.
+  let keyStored = false;
   try {
-    await db
+    const [stored] = await db
       .update(modelFile)
       .set({ storageKey: destination })
-      .where(eq(modelFile.id, file.id));
+      .where(eq(modelFile.id, file.id))
+      .returning({ id: modelFile.id });
+    // A concurrent delete leaves no row to point to the final object.
+    keyStored = Boolean(stored);
     await removeQuietly(storage, stagingKey);
     if (replacedStorageKey) {
       await removeQuietly(storage, replacedStorageKey);
     }
   } catch (error) {
-    console.error("validate-upload", error);
+    logger.error({ err: errorSummary(error) }, "validate-upload failed");
   }
 
-  if (file.kind !== "glb" || !stats) return;
+  // The kit hook runs after the final key is stored and, for a GLB, after the model status update returned a row.
+  // A failed queue call for the thumbnail or the embedding cannot block it.
+  const queueKitRebuilds = () => enqueueKitRebuilds(db, enqueue, file.modelId);
+  if (file.kind !== "glb") {
+    if (keyStored) await queueKitRebuilds();
+    return;
+  }
+  if (!stats) return;
   const [row] = await db
-    .select({ status: model.status, thumbnailMediaId: model.thumbnailMediaId })
+    .select({
+      status: model.status,
+      thumbnailMediaId: model.thumbnailMediaId,
+    })
     .from(model)
     .where(eq(model.id, file.modelId));
   if (!row) return;
-  await db
-    .update(model)
-    .set({ stats, ...(row.status === "hidden" ? {} : { status: "ready" }) })
-    .where(eq(model.id, file.modelId));
+  // The model lock and the exists check make one step. A delete of the GLB
+  // after promotion then leaves no ready model without a GLB.
+  const published = await db.transaction(async (tx) => {
+    await tx
+      .select({ id: model.id })
+      .from(model)
+      .where(eq(model.id, file.modelId))
+      .for("update");
+    return (
+      tx
+        .update(model)
+        // The CASE keeps `hidden` in SQL, so an admin hide after the read above stays.
+        .set({
+          stats,
+          status: sql`case when ${model.status} = 'hidden' then ${model.status} else 'ready' end`,
+        })
+        .where(
+          and(
+            eq(model.id, file.modelId),
+            exists(
+              tx
+                .select({ one: sql`1` })
+                .from(modelFile)
+                .where(
+                  and(
+                    eq(modelFile.modelId, file.modelId),
+                    eq(modelFile.kind, "glb"),
+                    eq(modelFile.status, "ready"),
+                  ),
+                ),
+            ),
+          ),
+        )
+        .returning({ id: model.id })
+    );
+  });
+  if (published.length === 0) return;
+  if (keyStored) await queueKitRebuilds();
   if (!row.thumbnailMediaId) {
     await enqueue(
       "render-thumbnail",
@@ -299,7 +356,7 @@ function storedStats(s: Awaited<ReturnType<typeof glbStats>>) {
 
 async function validateMedia(
   deps: Deps,
-  payload: Payload,
+  payload: ModelPayload,
   attempt?: Attempt,
 ): Promise<void> {
   const { db, storage } = deps;
@@ -351,8 +408,101 @@ async function validateMedia(
     }
   } catch (error) {
     rethrowUnlessLast(error, attempt);
-    if (!(error instanceof Rejection)) console.error("validate-upload", error);
+    if (!(error instanceof Rejection))
+      logger.error({ err: errorSummary(error) }, "validate-upload failed");
     await db.update(modelMedia).set({ status: "rejected" }).where(guard);
     await removeQuietly(storage, stagingKey);
+  }
+}
+
+/**
+ * Removes an object that one attempt wrote, unless a row still references it.
+ * A lost reply of the promotion UPDATE leaves a ready row on this key. A failed
+ * read skips the delete, because a leaked object is better than a lost one.
+ */
+async function removeOwnObject(
+  db: Db,
+  storage: Storage,
+  uploadId: string,
+  key: string,
+): Promise<void> {
+  try {
+    const [row] = await db
+      .select({ key: requestMedia.storageKey })
+      .from(requestMedia)
+      .where(eq(requestMedia.id, uploadId));
+    if (row?.key === key) return;
+  } catch (error) {
+    logger.warn(
+      { key, err: errorSummary(error) },
+      "Could not check the row, so the object stays",
+    );
+    return;
+  }
+  await removeQuietly(storage, key);
+}
+
+/** Checks a request reference image with the same image rules as model media. */
+async function validateRequestMedia(
+  deps: Deps,
+  payload: RequestPayload,
+  attempt?: Attempt,
+): Promise<void> {
+  const { db, storage } = deps;
+  // The claim time of the row is a lease. Cleanup releases a claim older than
+  // 24 hours. The job expiry is far below that, so a running attempt that
+  // renews the lease here always holds a recent one. No row means the claim
+  // was released or the row expired, so the job is already handled.
+  const [media] = await db
+    .update(requestMedia)
+    .set({ completedAt: new Date() })
+    .where(
+      and(
+        eq(requestMedia.id, payload.uploadId),
+        eq(requestMedia.requestId, payload.requestId),
+        eq(requestMedia.status, "pending"),
+        isNotNull(requestMedia.completedAt),
+      ),
+    )
+    .returning();
+  if (!media) return;
+  if (!media.storageKey.startsWith("staging/")) return;
+  const stagingKey = media.storageKey;
+  const guard = and(
+    eq(requestMedia.id, media.id),
+    eq(requestMedia.status, "pending"),
+    eq(requestMedia.storageKey, stagingKey),
+  );
+
+  let destination: string | null = null;
+  try {
+    const buf = await loadStaged(storage, stagingKey, "image", media.sizeBytes);
+    const image = await reencodeImage(buf);
+    // Each attempt has its own key, so a losing attempt never removes the object of the winner.
+    destination = `request-media/${media.requestId}/${media.id}-${randomUUID()}.webp`;
+    await storage.put(destination, image.webp, "image/webp");
+    const [done] = await db
+      .update(requestMedia)
+      .set({
+        storageKey: destination,
+        width: image.width,
+        height: image.height,
+        sizeBytes: image.webp.length,
+        status: "ready",
+      })
+      .where(guard)
+      .returning({ id: requestMedia.id });
+    // No row back means expiry or another attempt took the row. Remove only the object of this attempt.
+    if (done) await removeQuietly(storage, stagingKey);
+    else await removeOwnObject(db, storage, media.id, destination);
+  } catch (error) {
+    rethrowUnlessLast(error, attempt);
+    if (!(error instanceof Rejection))
+      logger.error({ err: errorSummary(error) }, "validate-upload failed");
+    await db.update(requestMedia).set({ status: "rejected" }).where(guard);
+    await removeQuietly(storage, stagingKey);
+    if (destination) {
+      await removeOwnObject(db, storage, media.id, destination);
+    }
   }
 }

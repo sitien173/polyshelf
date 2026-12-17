@@ -2,15 +2,17 @@ import { apiRoute } from "@/server/api/handler";
 import { requestView } from "@/server/api/openapi";
 import { getDb } from "@/server/db/client";
 import { claimRequest } from "@/server/services/requests";
+import { getStorage } from "@/server/storage/s3";
 
 export const POST = apiRoute<{ id: string }>(
-  { auth: "write" },
-  async ({ actor, params }) =>
-    requestView(
-      await claimRequest(
-        getDb(),
-        actor as NonNullable<typeof actor>,
-        params.id,
-      ),
-    ),
+  { auth: "write", route: "/api/v1/requests/:id/claim" },
+  async ({ actor, params }) => {
+    const db = getDb();
+    return requestView(
+      await claimRequest(db, actor as NonNullable<typeof actor>, params.id),
+      actor,
+      getStorage(),
+      db,
+    );
+  },
 );

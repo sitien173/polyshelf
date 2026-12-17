@@ -6,7 +6,7 @@ import { searchQuery } from "@/server/services/schemas";
 import { searchModels } from "@/server/services/search";
 
 export const GET = apiRoute<Record<string, never>>(
-  { auth: "public" },
+  { auth: "public", route: "/api/v1/models/search" },
   async ({ req, actor }) => {
     if (!actor) checkRateLimit("search_anon", hashIp(req.headers));
     const query = searchQuery.parse(

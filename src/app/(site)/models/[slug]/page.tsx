@@ -3,6 +3,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { cache, Suspense } from "react";
+import { SaveToCollection } from "@/components/collections/save-to-collection";
 import { DownloadMenu } from "@/components/models/download-menu";
 import { MediaStrip } from "@/components/models/media-strip";
 import { ModelInfo } from "@/components/models/model-info";
@@ -11,6 +12,7 @@ import { RelatedModels } from "@/components/models/related-models";
 import { ReportDialog } from "@/components/models/report-dialog";
 import { getWebActor } from "@/server/auth/actor";
 import { getDb } from "@/server/db/client";
+import { listCollectionsForModel } from "@/server/services/collections";
 import { AppError } from "@/server/services/errors";
 import { getModel, getModelViewUrl } from "@/server/services/models";
 import { getStorage } from "@/server/storage/s3";
@@ -61,6 +63,9 @@ export default async function ModelPage({
     }));
   const references = shown.filter((m) => m.role === "reference");
   const formats = model.files.filter((f) => f.status === "ready");
+  const collections = actor
+    ? await listCollectionsForModel(getDb(), actor, model.id)
+    : [];
 
   return (
     <div className="flex flex-col gap-12 pb-12">
@@ -101,6 +106,14 @@ export default async function ModelPage({
             }))}
             signedIn={actor !== null}
           />
+          <div>
+            <SaveToCollection
+              modelId={model.id}
+              slug={model.slug}
+              signedIn={actor !== null}
+              collections={collections}
+            />
+          </div>
           {references.length > 0 ? (
             <section
               aria-labelledby="reference-heading"

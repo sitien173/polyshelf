@@ -1,6 +1,7 @@
-import { and, eq, lt } from "drizzle-orm";
+import { and, eq, isNull, like, lt, or } from "drizzle-orm";
 import type { Db } from "@/server/db/client";
-import { model, modelFile, modelMedia } from "@/server/db/schema";
+import { model, modelFile, modelMedia, requestMedia } from "@/server/db/schema";
+import { errorSummary, logger } from "@/server/observability/logger";
 import type { Storage } from "@/server/storage/s3";
 
 const HOUR_MS = 60 * 60 * 1000;
@@ -9,7 +10,7 @@ const PURGE_AFTER_MS = 30 * 24 * HOUR_MS;
 
 type Deps = { db: Db; storage: Storage };
 
-/** True when a ready row still points to the key, so the object must stay. */
+/** True when a ready row or a pending request image row still points to the key, so the object must stay. */
 async function isReferenced(db: Db, key: string): Promise<boolean> {
   const [file] = await db
     .select({ id: modelFile.id })
@@ -20,7 +21,43 @@ async function isReferenced(db: Db, key: string): Promise<boolean> {
     .select({ id: modelMedia.id })
     .from(modelMedia)
     .where(and(eq(modelMedia.storageKey, key), eq(modelMedia.status, "ready")));
-  return Boolean(media);
+  if (media) return true;
+  const [requestImage] = await db
+    .select({ id: requestMedia.id })
+    .from(requestMedia)
+    .where(
+      and(eq(requestMedia.storageKey, key), eq(requestMedia.status, "pending")),
+    );
+  return Boolean(requestImage);
+}
+
+/**
+ * Deletes pending request image reservations that expired, and removes their
+ * staging objects. A row expires when it was never claimed and is older than
+ * the cutoff, or when its claim is older than the cutoff. The claim in
+ * `completeRequestUpload` and this DELETE lock the same row, so only one wins.
+ */
+async function releaseExpiredRequestImages(
+  { db, storage }: Deps,
+  cutoff: Date,
+): Promise<void> {
+  const released = await db
+    .delete(requestMedia)
+    .where(
+      and(
+        eq(requestMedia.status, "pending"),
+        like(requestMedia.storageKey, "staging/%"),
+        or(
+          and(
+            isNull(requestMedia.completedAt),
+            lt(requestMedia.createdAt, cutoff),
+          ),
+          lt(requestMedia.completedAt, cutoff),
+        ),
+      ),
+    )
+    .returning({ key: requestMedia.storageKey });
+  for (const { key } of released) await storage.remove(key);
 }
 
 /**
@@ -31,10 +68,9 @@ export async function cleanupStaging(
   { db, storage }: Deps,
   now = new Date(),
 ): Promise<void> {
-  const keys = await storage.listOlderThan(
-    "staging/",
-    new Date(now.getTime() - STAGING_MAX_AGE_MS),
-  );
+  const cutoff = new Date(now.getTime() - STAGING_MAX_AGE_MS);
+  await releaseExpiredRequestImages({ db, storage }, cutoff);
+  const keys = await storage.listOlderThan("staging/", cutoff);
   for (const key of keys) {
     if (await isReferenced(db, key)) continue;
     await storage.remove(key);
@@ -77,7 +113,7 @@ export async function purgeDeleted(
       await db.delete(model).where(eq(model.id, id));
     } catch (error) {
       // The row stays, so the next daily run tries again.
-      console.error("purge-deleted", id, String(error));
+      logger.error({ id, err: errorSummary(error) }, "purge-deleted failed");
       failed.push(id);
     }
   }

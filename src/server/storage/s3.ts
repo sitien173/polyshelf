@@ -1,3 +1,4 @@
+import { Readable } from "node:stream";
 import {
   CopyObjectCommand,
   CreateBucketCommand,
@@ -10,6 +11,7 @@ import {
   PutObjectCommand,
   S3Client,
 } from "@aws-sdk/client-s3";
+import { Upload } from "@aws-sdk/lib-storage";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { getEnv } from "@/lib/env";
 
@@ -32,9 +34,15 @@ export interface Storage {
    */
   getBuffer(key: string, maxBytes?: number): Promise<Buffer>;
   put(key: string, body: Buffer, contentType: string): Promise<void>;
+  /** Streams an object without loading it into memory. The caller must read or destroy the stream. */
+  getStream(key: string): Promise<Readable>;
+  /** Uploads a stream with a multipart upload and pulls the source as fast as the upload runs. */
+  putStream(key: string, body: Readable, contentType: string): Promise<void>;
   move(from: string, to: string): Promise<void>;
   remove(key: string): Promise<void>;
   listOlderThan(prefix: string, olderThan: Date): Promise<string[]>;
+  /** Throws when the bucket is not reachable. The readiness check calls it. */
+  ping(): Promise<void>;
 }
 
 export type StorageConfig = {
@@ -45,6 +53,8 @@ export type StorageConfig = {
   secretAccessKey: string;
   bucket: string;
 };
+
+const STREAM_PART_BYTES = 8 * 1024 * 1024;
 
 export class ObjectTooLargeError extends Error {
   constructor(key: string, maxBytes: number) {
@@ -108,6 +118,9 @@ export function createStorage(cfg: StorageConfig): Storage {
   }
 
   return {
+    async ping() {
+      await client.send(new HeadBucketCommand({ Bucket }));
+    },
     async presignPut(key, contentType, expiresIn) {
       await ensureBucket();
       return getSignedUrl(
@@ -177,6 +190,25 @@ export function createStorage(cfg: StorageConfig): Storage {
           ContentType: contentType,
         }),
       );
+    },
+    async getStream(key) {
+      await ensureBucket();
+      const out = await client.send(new GetObjectCommand({ Bucket, Key: key }));
+      if (!(out.Body instanceof Readable)) {
+        throw new Error(`No stream body for ${key}`);
+      }
+      return out.Body;
+    },
+    async putStream(key, body, contentType) {
+      await ensureBucket();
+      // Parts of 8 MB and 2 parts in flight hold at most about 16 MB in memory.
+      // A stream that fails makes `done` reject and aborts the multipart upload.
+      await new Upload({
+        client,
+        params: { Bucket, Key: key, Body: body, ContentType: contentType },
+        partSize: STREAM_PART_BYTES,
+        queueSize: 2,
+      }).done();
     },
     async move(from, to) {
       await ensureBucket();

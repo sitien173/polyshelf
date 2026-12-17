@@ -37,6 +37,14 @@ export async function Header() {
           />
           Polyshelf
         </Link>
+        <nav aria-label="Main" className="hidden sm:block">
+          <Link
+            href="/kits"
+            className="rounded-md px-2 py-1 text-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
+          >
+            Kits
+          </Link>
+        </nav>
         <div className="hidden max-w-xl flex-1 sm:block">
           <SearchBox />
         </div>
@@ -46,7 +54,13 @@ export async function Header() {
           </Suspense>
         </div>
       </div>
-      <div className="px-4 pb-3 sm:hidden">
+      <div className="flex flex-col gap-2 px-4 pb-3 sm:hidden">
+        <Link
+          href="/kits"
+          className="w-fit rounded-md text-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
+        >
+          Kits
+        </Link>
         <SearchBox />
       </div>
     </header>

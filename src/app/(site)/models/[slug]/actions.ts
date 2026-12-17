@@ -3,6 +3,7 @@
 import { getWebActor } from "@/server/auth/actor";
 import { getDb } from "@/server/db/client";
 import { fileKind } from "@/server/db/schema";
+import { errorSummary, logger } from "@/server/observability/logger";
 import { createDownload } from "@/server/services/downloads";
 import { AppError, type AppErrorCode } from "@/server/services/errors";
 import { createReport } from "@/server/services/reports";
@@ -15,7 +16,7 @@ const MAX_DETAILS = 2000;
 
 function errorCode(error: unknown): AppErrorCode {
   if (error instanceof AppError) return error.code;
-  console.error(error);
+  logger.error({ err: errorSummary(error) }, "server action failed");
   return "internal";
 }
 

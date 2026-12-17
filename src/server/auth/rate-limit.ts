@@ -1,7 +1,16 @@
 import { AppError } from "@/server/services/errors";
 
 export type RateLimitBucket =
-  "search_anon" | "upload" | "download" | "request" | "report";
+  | "search_anon"
+  | "upload"
+  | "download"
+  | "request"
+  | "requestUpdate"
+  | "requestUpload"
+  | "ownerWrite"
+  | "kitWrite"
+  | "collectionWrite"
+  | "report";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -11,6 +20,11 @@ const LIMITS: Record<RateLimitBucket, { max: number; windowMs: number }> = {
   upload: { max: 60, windowMs: HOUR },
   download: { max: 120, windowMs: HOUR },
   request: { max: 30, windowMs: HOUR },
+  requestUpdate: { max: 60, windowMs: HOUR },
+  requestUpload: { max: 60, windowMs: HOUR },
+  ownerWrite: { max: 120, windowMs: HOUR },
+  kitWrite: { max: 120, windowMs: HOUR },
+  collectionWrite: { max: 120, windowMs: HOUR },
   report: { max: 20, windowMs: HOUR },
 };
 

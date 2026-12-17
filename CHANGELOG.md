@@ -4,6 +4,26 @@ All notable changes to Polyshelf are listed here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+### Added
+
+- Kits: an owner groups up to 50 of their own models and shares one ZIP download. The worker builds the ZIP 30 s after the last change.
+- Collections: a user saves any visible model to a private, unlisted, or public list.
+- Search for kits and public collections in the web UI, the REST API, and the MCP server.
+- Better search: partial words, accent-insensitive matching, typo tolerance, plain-text snippets, and highlight ranges.
+- Request notes and up to 5 reference images for a model request. Only the requester, the claimer, and admins read the note.
+- Owner MCP tools and REST routes to list own models, check upload status, delete files and media, set the thumbnail, manage kits and collections, and edit open requests.
+- Structured logs with request IDs, `/api/health`, `/api/ready`, and Prometheus metrics for the app and the worker.
+- Prometheus, Loki, Grafana Alloy, and Grafana in Docker Compose, with 5 alert rules to Telegram.
+- A **Status** tab on `/admin` with queue depth, failed jobs with a retry button, storage use, recent errors from Loki, and Voyage usage from Prometheus.
+- `LOKI_URL` and `PROMETHEUS_URL` settings for the app.
+
+### Changed
+
+- Search uses the `polyshelf_simple` text configuration, which ignores accents.
+- `GET /api/v1/models/search` and the `search_models` tool return `snippet` and `highlights`.
+- `request_new_model` accepts a `note` and `images`.
+- `AGENTS.md` and the v1 design document list the new invariants.
+
 ## [0.1.0] - 2026-12-17
 
 First release.

@@ -1,5 +1,6 @@
 "use client";
 
+import Image from "next/image";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useState } from "react";
@@ -21,6 +22,9 @@ export type RequestView = {
   fulfilledModelId: string | null;
   categoryName: string | null;
   createdAt: string;
+  /** Set only when the viewer may read the note. */
+  note: string | null;
+  images: { id: string; url: string }[];
 };
 
 const STATUSES = ["open", "claimed", "fulfilled", "cancelled"] as const;
@@ -68,6 +72,38 @@ function RequestItem({
       {request.prompt ? (
         <p className="text-sm whitespace-pre-wrap text-muted-foreground">
           {request.prompt}
+        </p>
+      ) : null}
+      {request.images.length > 0 ? (
+        <ul
+          aria-label={`Images for ${request.title}`}
+          className="flex flex-wrap gap-2"
+        >
+          {request.images.map((image, index) => (
+            <li key={image.id}>
+              <a
+                href={image.url}
+                target="_blank"
+                rel="noreferrer"
+                className="relative block size-20 overflow-hidden rounded-lg border bg-background"
+              >
+                <Image
+                  src={image.url}
+                  alt={`Reference image ${index + 1} for ${request.title}`}
+                  fill
+                  unoptimized
+                  sizes="80px"
+                  className="object-cover"
+                />
+              </a>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {request.note ? (
+        <p className="rounded-lg border bg-background p-2 text-sm whitespace-pre-wrap">
+          <span className="font-medium">Private note: </span>
+          {request.note}
         </p>
       ) : null}
       <p className="text-xs text-muted-foreground">

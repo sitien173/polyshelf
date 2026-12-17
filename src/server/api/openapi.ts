@@ -1,25 +1,83 @@
+import { basename } from "node:path";
 import { z } from "zod";
-import type { ModelRequest } from "@/server/services/requests";
+import type { Db } from "@/server/db/client";
 import {
+  canSeeRequestNote,
+  listReadyRequestImages,
+  type ModelRequest,
+} from "@/server/services/requests";
+import {
+  collectionModelsInput,
   createCategoryInput,
+  createCollectionInput,
+  createKitInput,
   createModelInput,
   createRequestInput,
   createUploadInput,
   downloadQuery,
   fulfillRequestInput,
+  kitModelsInput,
+  listCollectionsQuery,
+  listKitsQuery,
   listModelsQuery,
+  listMyModelsQuery,
   listRequestsQuery,
   listTagsQuery,
   relatedQuery,
+  reorderKitModelsInput,
   reportInput,
+  requestImageInput,
+  searchPageQuery,
   searchQuery,
+  setThumbnailInput,
+  updateCollectionInput,
+  updateKitInput,
   updateModelInput,
+  updateRequestInput,
 } from "@/server/services/schemas";
+import type { Actor } from "@/server/services/types";
+import type { Storage } from "@/server/storage/s3";
 
-/** The public view of a request. It leaves out the id of the key that made it. */
-export function requestView(row: ModelRequest): Omit<ModelRequest, "apiKeyId"> {
-  const { apiKeyId: _apiKeyId, ...view } = row;
-  return view;
+const IMAGE_URL_SECONDS = 300;
+
+export type RequestView = Omit<ModelRequest, "apiKeyId" | "note"> & {
+  note?: string;
+  images: {
+    id: string;
+    url: string;
+    width: number | null;
+    height: number | null;
+  }[];
+};
+
+/**
+ * The view of a request for one viewer. It leaves out the id of the key that
+ * made it. The note stays only for the requester, the claimer, and admins.
+ */
+export async function requestView(
+  row: ModelRequest,
+  viewer: Actor | null,
+  storage: Storage,
+  db: Db,
+): Promise<RequestView> {
+  const { apiKeyId: _apiKeyId, note, ...view } = row;
+  const images = await listReadyRequestImages(db, row.id);
+  return {
+    ...view,
+    ...(canSeeRequestNote(row, viewer) ? { note } : {}),
+    images: await Promise.all(
+      images.map(async (image) => ({
+        id: image.id,
+        url: await storage.presignGet(
+          image.storageKey,
+          basename(image.storageKey),
+          IMAGE_URL_SECONDS,
+        ),
+        width: image.width,
+        height: image.height,
+      })),
+    ),
+  };
 }
 
 const errorBody = z.object({
@@ -28,12 +86,14 @@ const errorBody = z.object({
 
 type Route = {
   path: string;
-  method: "get" | "post" | "patch" | "delete";
+  method: "get" | "post" | "put" | "patch" | "delete";
   summary: string;
   auth: "public" | "read" | "write";
   query?: z.ZodType;
   body?: z.ZodType;
   success: string;
+  /** Other documented answers, by status code. */
+  extra?: Record<string, object>;
 };
 
 const ROUTES: Route[] = [
@@ -56,7 +116,7 @@ const ROUTES: Route[] = [
   {
     path: "/models/search",
     method: "get",
-    summary: "Hybrid search",
+    summary: "Hybrid search. Each result has a snippet and highlights",
     auth: "public",
     query: searchQuery,
     success: "200",
@@ -97,6 +157,45 @@ const ROUTES: Route[] = [
     summary:
       "Complete an upload and queue validation. The fileId is the uploadId.",
     auth: "write",
+    success: "200",
+  },
+  {
+    path: "/me/models",
+    method: "get",
+    summary: "List own models, with an optional status filter",
+    auth: "read",
+    query: listMyModelsQuery,
+    success: "200",
+  },
+  {
+    path: "/models/{id}/files/{fileId}",
+    method: "get",
+    summary:
+      "Get the state of an upload of own model. The fileId is the uploadId.",
+    auth: "read",
+    success: "200",
+  },
+  {
+    path: "/models/{id}/files/{fileId}",
+    method: "delete",
+    summary:
+      "Delete a file of own model. The last ready GLB leaves the model as a draft.",
+    auth: "write",
+    success: "204",
+  },
+  {
+    path: "/models/{id}/media/{mediaId}",
+    method: "delete",
+    summary: "Delete an image of own model",
+    auth: "write",
+    success: "204",
+  },
+  {
+    path: "/models/{id}/thumbnail",
+    method: "put",
+    summary: "Set the thumbnail of own model to one of its ready images",
+    auth: "write",
+    body: setThumbnailInput,
     success: "200",
   },
   {
@@ -170,6 +269,29 @@ const ROUTES: Route[] = [
     success: "200",
   },
   {
+    path: "/requests/{id}",
+    method: "patch",
+    summary: "Edit own open request",
+    auth: "write",
+    body: updateRequestInput,
+    success: "200",
+  },
+  {
+    path: "/requests/{id}/images",
+    method: "post",
+    summary: "Add a reference image to own open request",
+    auth: "write",
+    body: requestImageInput,
+    success: "201",
+  },
+  {
+    path: "/requests/{id}/images/{imageId}/complete",
+    method: "post",
+    summary: "Finish a reference image upload",
+    auth: "write",
+    success: "200",
+  },
+  {
     path: "/requests/{id}/claim",
     method: "post",
     summary: "Claim an open request",
@@ -190,6 +312,184 @@ const ROUTES: Route[] = [
     summary: "Cancel a request",
     auth: "write",
     success: "200",
+  },
+  {
+    path: "/kits",
+    method: "get",
+    summary: "List kits. Use owner=me for your own kits",
+    auth: "public",
+    query: listKitsQuery,
+    success: "200",
+  },
+  {
+    path: "/kits",
+    method: "post",
+    summary: "Create a kit",
+    auth: "write",
+    body: createKitInput,
+    success: "201",
+  },
+  {
+    path: "/kits/search",
+    method: "get",
+    summary: "Search public kits",
+    auth: "public",
+    query: searchPageQuery,
+    success: "200",
+  },
+  {
+    path: "/kits/{id}",
+    method: "get",
+    summary: "Get a kit",
+    auth: "public",
+    success: "200",
+  },
+  {
+    path: "/kits/{id}",
+    method: "patch",
+    summary: "Edit own kit",
+    auth: "write",
+    body: updateKitInput,
+    success: "200",
+  },
+  {
+    path: "/kits/{id}",
+    method: "delete",
+    summary: "Delete own kit",
+    auth: "write",
+    success: "204",
+  },
+  {
+    path: "/kits/{id}/models",
+    method: "post",
+    summary: "Add models to own kit",
+    auth: "write",
+    body: kitModelsInput,
+    success: "200",
+  },
+  {
+    path: "/kits/{id}/models",
+    method: "delete",
+    summary: "Remove models from own kit",
+    auth: "write",
+    body: kitModelsInput,
+    success: "200",
+  },
+  {
+    path: "/kits/{id}/models",
+    method: "put",
+    summary: "Set the full order of the models of own kit",
+    auth: "write",
+    body: reorderKitModelsInput,
+    success: "200",
+  },
+  {
+    path: "/collections",
+    method: "get",
+    summary: "List your own collections, including private ones",
+    auth: "read",
+    query: listCollectionsQuery,
+    success: "200",
+  },
+  {
+    path: "/collections",
+    method: "post",
+    summary: "Create a collection. The default visibility is private",
+    auth: "write",
+    body: createCollectionInput,
+    success: "201",
+  },
+  {
+    path: "/collections/search",
+    method: "get",
+    summary: "Search public collections",
+    auth: "public",
+    query: searchPageQuery,
+    success: "200",
+  },
+  {
+    path: "/collections/{id}",
+    method: "get",
+    summary:
+      "Get a collection with its visible members. A private collection is 404 for everyone except its owner and admins",
+    auth: "public",
+    query: listCollectionsQuery,
+    success: "200",
+  },
+  {
+    path: "/collections/{id}",
+    method: "patch",
+    summary: "Edit own collection",
+    auth: "write",
+    body: updateCollectionInput,
+    success: "200",
+  },
+  {
+    path: "/collections/{id}",
+    method: "delete",
+    summary: "Delete own collection for good",
+    auth: "write",
+    success: "204",
+  },
+  {
+    path: "/collections/{id}/models",
+    method: "post",
+    summary: "Add models that you can see to own collection",
+    auth: "write",
+    body: collectionModelsInput,
+    success: "200",
+  },
+  {
+    path: "/collections/{id}/models",
+    method: "delete",
+    summary: "Remove models from own collection",
+    auth: "write",
+    body: collectionModelsInput,
+    success: "200",
+  },
+  {
+    path: "/kits/{id}/download",
+    method: "get",
+    summary:
+      "Get a presigned URL of the kit ZIP. While the ZIP builds, the answer is 202 with Retry-After. A failed build is 409",
+    auth: "read",
+    success: "200",
+    extra: {
+      "202": {
+        description:
+          "The ZIP is building. Call again after the Retry-After delay.",
+        headers: {
+          "Retry-After": {
+            description: "Seconds to wait before the next call.",
+            schema: { type: "integer", const: 30 },
+          },
+        },
+        content: {
+          "application/json": {
+            schema: {
+              type: "object",
+              properties: { status: { type: "string", const: "building" } },
+              required: ["status"],
+            },
+          },
+        },
+      },
+      "409": {
+        description: "The build failed. Change the kit and call again.",
+        content: {
+          "application/json": {
+            schema: {
+              type: "object",
+              properties: {
+                status: { type: "string", const: "failed" },
+                reason: { type: "string" },
+              },
+              required: ["status", "reason"],
+            },
+          },
+        },
+      },
+    },
   },
   {
     path: "/openapi.json",
@@ -252,6 +552,7 @@ export function buildOpenApi(): object {
       ...(route.auth === "public" ? {} : { security: [{ bearer: [] }] }),
       responses: {
         [route.success]: { description: "Success" },
+        ...route.extra,
         default: {
           description: "Error",
           content: {

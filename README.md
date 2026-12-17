@@ -118,7 +118,75 @@ The MCP server uses Streamable HTTP at `https://<APP_DOMAIN>/api/mcp`. It accept
    }
    ```
 
-The `/docs` page lists the REST overview, the OpenAPI document at `/api/v1/openapi.json`, and the 15 MCP tools. Do not put a real key in a file that you commit.
+The `/docs` page lists the REST overview, the OpenAPI document at `/api/v1/openapi.json`, and the MCP tools. Do not put a real key in a file that you commit.
+
+## Kits
+
+An owner groups up to 50 of their own models into a kit. A kit has a title, a description, a cover, an order, and a visibility of public, unlisted, or private. Kit reads follow the kit visibility.
+
+Visitors download a kit as one ZIP. The worker builds the ZIP 30 s after the last change. The ZIP key is `kits/{kitId}/{hash}-{buildId}.zip`. The queue `remove-kit-zip` deletes old ZIPs.
+
+`GET /api/v1/kits/{id}/download` answers as follows:
+
+| Status | Body                                           | Meaning                                       |
+| ------ | ---------------------------------------------- | --------------------------------------------- |
+| 200    | Presigned URL                                  | The ZIP matches the current members.          |
+| 202    | `{ status: "building" }` and `Retry-After: 30` | The worker is building the ZIP.               |
+| 409    | `{ status: "failed", reason }`                 | The build failed. The kit stores `zip_error`. |
+
+## Collections
+
+A signed-in user saves any visible model to a collection. A new collection is private. The owner can set it to public or unlisted. Only the owner and admins see a private collection. `GET /api/v1/collections` lists only the caller's collections. Deleting a collection is permanent.
+
+## Search
+
+Search finds models, kits, and public collections. It matches partial words, words without accents, and words with a small typo. Quoted phrases and `-` exclusions work. Each result has a plain-text `snippet` and `highlights` as character ranges. An empty search returns an empty page. Voyage AI vectors apply to models only.
+
+## Request notes and images
+
+A model request can hold a private note and up to 5 reference images. The note is visible only to the requester, the claimer, and admins. The note never goes to embeddings, logs, metrics, or external services. Everyone who can see the request can see its images.
+
+## Owner MCP tools
+
+An API key with `read+write` permission lets an agent manage what its owner has. The tools list the owner's models and check upload status. They delete files and media and set the thumbnail. They manage kits and collections, search kits and collections, and edit the owner's open requests. Read keys can call the `list_*`, `get_*`, `search_*`, and `download_kit` tools. The `/docs` page lists every tool.
+
+## Monitoring
+
+`docker compose up` also starts Prometheus, Loki, Grafana Alloy, a read-only docker socket proxy, node-exporter, and Grafana. Prometheus scrapes the app on port 9464, the worker on port 9465, and node-exporter. Alloy sends container logs to Loki with the labels `service` and `container`. Compose publishes no port for any of these services.
+
+The `/admin` page has a **Status** tab. It shows queue depth, failed jobs with a retry button, and storage use. It also shows recent errors from Loki and Voyage usage from Prometheus. A retry writes a `job.retry` row to the audit log. The app reads Loki and Prometheus through `LOKI_URL` and `PROMETHEUS_URL`, which `compose.yaml` sets. If a source is down, its panel shows "unavailable". The error panel shows only the time, level, message, route, and request ID of each log line.
+
+All monitoring variables in `.env.example` are optional. Without them the app starts, Grafana denies every sign-in, and Telegram alerts do not send.
+
+### Google OAuth client for Grafana
+
+1. In Google Cloud Console, create an OAuth client of type "Web application". Do not reuse the app client.
+2. Add the redirect URI `https://grafana-polyshelf.miseops.site/login/google`.
+3. Set `GRAFANA_DOMAIN`, `GRAFANA_GOOGLE_CLIENT_ID`, and `GRAFANA_GOOGLE_CLIENT_SECRET` in `.env`.
+4. Set `GRAFANA_ROLE_ATTRIBUTE_PATH` to an expression that lists the admin emails, as in `.env.example`. Keep the value in double quotes. Grafana denies every account that the expression does not match.
+5. Set `GRAFANA_ADMIN_PASSWORD`. The login form is off, so the password is not used for sign-in.
+
+### Telegram bot
+
+1. In Telegram, message `@BotFather` and run `/newbot`. Copy the token to `TELEGRAM_BOT_TOKEN`.
+2. Send any message to the bot from the chat that must receive alerts.
+3. Read the chat ID from `https://api.telegram.org/bot<token>/getUpdates` and set `TELEGRAM_CHAT_ID`.
+
+The 5 alert rules are: target down or not ready for 2 minutes, 5xx ratio above 5% for 5 minutes, oldest queued job older than 15 minutes, a job that failed for good, and less than 15% free disk. If Telegram is down, alerts stay pending in Grafana.
+
+### Reach Grafana in production
+
+1. Create `compose.override.yaml` next to `compose.yaml` on the server. Do not add it to the repository.
+
+   ```yaml
+   services:
+     grafana:
+       ports:
+         - "100.106.163.28:3001:3000"
+   ```
+
+2. Run `docker compose up -d grafana`.
+3. In NPMplus, add the proxy host `grafana-polyshelf.miseops.site`. Point it to `http://100.106.163.28:3001`. Turn on WebSocket support and the TLS certificate.
 
 ## Continuous deployment
 

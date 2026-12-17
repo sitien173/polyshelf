@@ -2,6 +2,9 @@ import { readFileSync } from "node:fs";
 import { eq } from "drizzle-orm";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import * as categories from "@/app/api/v1/categories/route";
+import * as collectionSearch from "@/app/api/v1/collections/search/route";
+import * as kitSearch from "@/app/api/v1/kits/search/route";
+import * as modelSearch from "@/app/api/v1/models/search/route";
 import * as openapi from "@/app/api/v1/openapi.json/route";
 import * as cancel from "@/app/api/v1/requests/[id]/cancel/route";
 import * as claim from "@/app/api/v1/requests/[id]/claim/route";
@@ -286,6 +289,11 @@ describe("GET /openapi.json", () => {
     ["/models/{id}", "delete"],
     ["/models/{id}/files", "post"],
     ["/models/{id}/files/{fileId}/complete", "post"],
+    ["/me/models", "get"],
+    ["/models/{id}/files/{fileId}", "get"],
+    ["/models/{id}/files/{fileId}", "delete"],
+    ["/models/{id}/media/{mediaId}", "delete"],
+    ["/models/{id}/thumbnail", "put"],
     ["/models/{id}/download", "get"],
     ["/models/{id}/related", "get"],
     ["/models/{id}/reports", "post"],
@@ -295,9 +303,30 @@ describe("GET /openapi.json", () => {
     ["/requests", "get"],
     ["/requests", "post"],
     ["/requests/{id}", "get"],
+    ["/requests/{id}", "patch"],
+    ["/requests/{id}/images", "post"],
+    ["/requests/{id}/images/{imageId}/complete", "post"],
     ["/requests/{id}/claim", "post"],
     ["/requests/{id}/fulfill", "post"],
     ["/requests/{id}/cancel", "post"],
+    ["/kits", "get"],
+    ["/kits/search", "get"],
+    ["/kits", "post"],
+    ["/kits/{id}", "get"],
+    ["/kits/{id}", "patch"],
+    ["/kits/{id}", "delete"],
+    ["/kits/{id}/models", "post"],
+    ["/kits/{id}/models", "delete"],
+    ["/kits/{id}/models", "put"],
+    ["/kits/{id}/download", "get"],
+    ["/collections", "get"],
+    ["/collections/search", "get"],
+    ["/collections", "post"],
+    ["/collections/{id}", "get"],
+    ["/collections/{id}", "patch"],
+    ["/collections/{id}", "delete"],
+    ["/collections/{id}/models", "post"],
+    ["/collections/{id}/models", "delete"],
     ["/openapi.json", "get"],
   ];
 
@@ -359,6 +388,164 @@ describe("route files", () => {
       expect(readFileSync(new URL(p, dir), "utf8")).not.toMatch(
         /drizzle-orm|@\/server\/db\/schema|\.select\(|\.insert\(|\bsql`/,
       );
+    }
+  });
+});
+
+describe("request note privacy and PATCH", () => {
+  const NOTE = "private note text";
+
+  async function noted() {
+    const res = await call(
+      requests.POST,
+      "/x",
+      {},
+      {
+        method: "POST",
+        body: { title: "Noted", prompt: "p", note: NOTE },
+        key: requesterRw,
+      },
+    );
+    expect(res.status).toBe(201);
+    return res.body as { id: string; note?: string };
+  }
+
+  async function viewers() {
+    const stranger = await createTestUser(ctx.db);
+    const admin = await createTestUser(ctx.db, { role: "admin" });
+    return {
+      strangerRw: (await createTestApiKey(stranger.id, "read+write")).key,
+      strangerRead: (await createTestApiKey(stranger.id, "read")).key,
+      adminKey: (await createTestApiKey(admin.id, "read")).key,
+    };
+  }
+
+  it("returns the note on create only to the requester", async () => {
+    const made = await noted();
+    expect(made.note).toBe(NOTE);
+  });
+
+  it("hides the note from anonymous viewers and other users on GET and list", async () => {
+    const made = await noted();
+    await call(
+      claim.POST,
+      "/x",
+      { id: made.id },
+      { method: "POST", key: workerRw },
+    );
+    const v = await viewers();
+    for (const key of [undefined, v.strangerRw, v.strangerRead]) {
+      const one = await call(oneRequest.GET, "/x", { id: made.id }, { key });
+      expect(one.status).toBe(200);
+      expect("note" in one.body).toBe(false);
+      const list = await call(requests.GET, "/x?limit=60", {}, { key });
+      const row = list.body.items.find((r: { id: string }) => r.id === made.id);
+      expect(row).toBeDefined();
+      expect("note" in row).toBe(false);
+      expect(JSON.stringify(list.body)).not.toContain(NOTE);
+    }
+  });
+
+  it("shows the note to the requester, a read key of the requester, the claimer, and an admin", async () => {
+    const made = await noted();
+    await call(
+      claim.POST,
+      "/x",
+      { id: made.id },
+      { method: "POST", key: workerRw },
+    );
+    const v = await viewers();
+    for (const key of [requesterRw, requesterRead, workerRw, v.adminKey]) {
+      const one = await call(oneRequest.GET, "/x", { id: made.id }, { key });
+      expect(one.body.note).toBe(NOTE);
+      const list = await call(requests.GET, "/x?limit=60", {}, { key });
+      const row = list.body.items.find((r: { id: string }) => r.id === made.id);
+      expect(row.note).toBe(NOTE);
+    }
+  });
+
+  it("shows the note in the claim response to the claimer only", async () => {
+    const made = await noted();
+    const res = await call(
+      claim.POST,
+      "/x",
+      { id: made.id },
+      { method: "POST", key: workerRw },
+    );
+    expect(res.body.note).toBe(NOTE);
+    const cancelled = await call(
+      cancel.POST,
+      "/x",
+      { id: made.id },
+      { method: "POST", key: requesterRw },
+    );
+    expect(cancelled.body.note).toBe(NOTE);
+  });
+
+  it("returns an images array on every view", async () => {
+    const made = await noted();
+    const one = await call(oneRequest.GET, "/x", { id: made.id });
+    expect(one.body.images).toEqual([]);
+    expect(one.body.apiKeyId).toBeUndefined();
+  });
+
+  it("patches an open request for the requester and nobody else", async () => {
+    const made = await noted();
+    const v = await viewers();
+    const patch = (key: string, body: unknown) =>
+      call(
+        oneRequest.PATCH,
+        "/x",
+        { id: made.id },
+        { method: "PATCH", body, key },
+      );
+    expect((await patch(v.strangerRw, { title: "No" })).status).toBe(403);
+    expect((await patch(requesterRead, { title: "No" })).status).toBe(403);
+    const ok = await patch(requesterRw, { title: "New title", note: "new" });
+    expect(ok.status).toBe(200);
+    expect(ok.body.title).toBe("New title");
+    expect(ok.body.note).toBe("new");
+    expect((await patch(requesterRw, { title: "" })).status).toBe(400);
+    expect((await patch(requesterRw, { note: "x".repeat(4001) })).status).toBe(
+      400,
+    );
+    await call(
+      claim.POST,
+      "/x",
+      { id: made.id },
+      { method: "POST", key: workerRw },
+    );
+    expect((await patch(requesterRw, { title: "Late" })).status).toBe(409);
+    const after = await call(oneRequest.GET, "/x", { id: made.id });
+    expect(after.body.title).toBe("New title");
+  });
+});
+
+describe("search routes", () => {
+  const routes = [
+    ["/api/v1/models/search", modelSearch.GET],
+    ["/api/v1/kits/search", kitSearch.GET],
+    ["/api/v1/collections/search", collectionSearch.GET],
+  ] as const;
+
+  it("returns an empty page, not an error, for an empty or blank q", async () => {
+    for (const [path, handler] of routes) {
+      for (const q of ["", "%20%20"]) {
+        const res = await call(handler, `${path}?q=${q}`, {});
+        expect(res.status, `${path} q=${q}`).toBe(200);
+        expect(res.body.items).toEqual([]);
+        expect(res.body.nextCursor).toBeNull();
+      }
+    }
+  });
+
+  it("rejects a q of 201 characters and accepts 200", async () => {
+    for (const [path, handler] of routes) {
+      const long = await call(handler, `${path}?q=${"a".repeat(201)}`, {});
+      expect(long.status, path).toBe(400);
+      expect(long.body.error.code).toBe("invalid_input");
+      const max = await call(handler, `${path}?q=${"a".repeat(200)}`, {});
+      expect(max.status, path).toBe(200);
     }
   });
 });

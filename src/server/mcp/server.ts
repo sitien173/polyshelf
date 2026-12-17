@@ -1,12 +1,17 @@
 import { McpServer } from "@modelcontextprotocol/server";
 import type { z } from "zod";
 import type { Db } from "@/server/db/client";
+import { errorSummary, logger } from "@/server/observability/logger";
+import { metrics } from "@/server/observability/metrics";
 import type { Enqueue } from "@/server/queue/boss";
 import { AppError } from "@/server/services/errors";
 import type { Actor } from "@/server/services/types";
 import type { Storage } from "@/server/storage/s3";
 import { registerCategoryTools } from "./tools/categories";
+import { registerCollectionTools } from "./tools/collections";
+import { registerKitTools } from "./tools/kits";
 import { registerModelTools } from "./tools/models";
+import { registerOwnerTools } from "./tools/owner";
 import { registerRequestTools } from "./tools/requests";
 import { registerUploadTools } from "./tools/uploads";
 
@@ -34,8 +39,8 @@ function errorResult(err: unknown) {
   if (err instanceof AppError) {
     return textResult({ code: err.code, message: err.message }, true);
   }
-  // Log the message only. Unknown errors leak no detail to the agent.
-  console.error("mcp error:", err instanceof Error ? err.message : "unknown");
+  // The summary has no stack, params, or unknown message. Unknown errors leak no detail to the agent.
+  logger.error({ err: errorSummary(err) }, "mcp error");
   return textResult(
     { code: "internal", message: "Internal server error." },
     true,
@@ -51,8 +56,11 @@ export function createMcpServer(ctx: McpCtx): McpServer {
       { description, inputSchema: schema as z.ZodObject },
       async (input) => {
         try {
-          return textResult(await run(input as z.infer<typeof schema>));
+          const result = textResult(await run(input as z.infer<typeof schema>));
+          metrics.mcpToolCalls.inc({ tool: name, outcome: "ok" });
+          return result;
         } catch (err) {
+          metrics.mcpToolCalls.inc({ tool: name, outcome: "error" });
           return errorResult(err);
         }
       },
@@ -61,6 +69,9 @@ export function createMcpServer(ctx: McpCtx): McpServer {
   registerModelTools(define, ctx);
   registerRequestTools(define, ctx);
   registerUploadTools(define, ctx);
+  registerOwnerTools(define, ctx);
   registerCategoryTools(define, ctx);
+  registerKitTools(define, ctx);
+  registerCollectionTools(define, ctx);
   return server;
 }

@@ -1,11 +1,16 @@
 import { and, eq, sql } from "drizzle-orm";
 import { checkRateLimit } from "../auth/rate-limit";
 import type { Db } from "../db/client";
-import { downloadEvent, model, modelFile } from "../db/schema";
+import {
+  downloadEvent,
+  kitDownloadEvent,
+  model,
+  modelFile,
+} from "../db/schema";
 import type { Storage } from "../storage/s3";
 import { AppError } from "./errors";
 import { loadVisibleModel } from "./models";
-import type { Actor } from "./types";
+import type { Actor, Channel } from "./types";
 
 type FileKind = (typeof modelFile.$inferSelect)["kind"];
 
@@ -65,4 +70,18 @@ export async function createDownload(
     sha256: file.sha256,
     filename,
   };
+}
+
+export async function recordKitDownload(
+  db: Db,
+  actor: Actor,
+  kitId: string,
+  channel: Channel,
+): Promise<void> {
+  await db.insert(kitDownloadEvent).values({
+    kitId,
+    userId: actor.userId,
+    apiKeyId: actor.apiKeyId,
+    channel,
+  });
 }

@@ -6,7 +6,7 @@ import { getStorage } from "@/server/storage/s3";
 
 /** The `fileId` path segment is the `uploadId` that `POST /models/{id}/files` returns. */
 export const POST = apiRoute<{ id: string; fileId: string }>(
-  { auth: "write" },
+  { auth: "write", route: "/api/v1/models/:id/files/:fileId/complete" },
   async ({ actor, params }) =>
     completeUpload(
       getDb(),

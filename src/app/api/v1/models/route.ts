@@ -4,7 +4,7 @@ import { createModel, listModels } from "@/server/services/models";
 import { createModelInput, listModelsQuery } from "@/server/services/schemas";
 
 export const GET = apiRoute<Record<string, never>>(
-  { auth: "public" },
+  { auth: "public", route: "/api/v1/models" },
   async ({ req, actor }) => {
     const query = listModelsQuery.parse(
       Object.fromEntries(new URL(req.url).searchParams),
@@ -14,7 +14,7 @@ export const GET = apiRoute<Record<string, never>>(
 );
 
 export const POST = apiRoute<Record<string, never>>(
-  { auth: "write" },
+  { auth: "write", route: "/api/v1/models" },
   async ({ req, actor }) => {
     const input = createModelInput.parse(await req.json());
     const created = await createModel(

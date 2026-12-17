@@ -29,3 +29,18 @@ test("/privacy describes Google user data", async ({ page }) => {
     page.getByText("including the Limited Use requirements"),
   ).toBeVisible();
 });
+
+test("/privacy names request notes, request images, and server logs", async ({
+  page,
+}) => {
+  await page.goto("/privacy");
+  await expect(page.getByText("Request notes.")).toBeVisible();
+  await expect(page.getByText("Request images.")).toBeVisible();
+  await expect(page.getByText("Server logs.", { exact: true })).toBeVisible();
+  await expect(
+    page.getByText("The note of a request stays private."),
+  ).toBeVisible();
+  await expect(
+    page.getByText("Server logs never hold session cookies"),
+  ).toBeVisible();
+});

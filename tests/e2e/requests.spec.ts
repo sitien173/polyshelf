@@ -102,4 +102,45 @@ test.describe("requests", () => {
     expect(row.status).toBe("fulfilled");
     expect(row.fulfilled).not.toBeNull();
   });
+
+  test("another user sees the reference image of a request but not the note", async ({
+    page,
+  }) => {
+    test.setTimeout(120_000);
+    const title = `Need a vase ${Date.now()}`;
+    const note = `Keep it secret ${Date.now()}`;
+    await loginAs(page, { email: "asker@example.test", name: "Asker" });
+    await page.goto("/requests");
+    await page.getByLabel("Request title").fill(title);
+    await page.getByLabel("Prompt").fill("A tall vase with a narrow neck.");
+    await page.getByLabel("Private note").fill(note);
+    await page
+      .getByLabel("Reference images")
+      .setInputFiles("tests/fixtures/reference.png");
+    await page.getByRole("button", { name: "Create request" }).click();
+    const own = page.getByRole("listitem").filter({ hasText: title });
+    await expect(own).toContainText(note);
+
+    // The worker validates the image first. The page shows it only when it is ready.
+    await loginAs(page, { email: "maker@example.test", name: "Maker" });
+    await expect(async () => {
+      await page.goto("/requests");
+      const seen = page.getByRole("listitem").filter({ hasText: title });
+      await expect(
+        seen.getByRole("img", { name: /Reference image 1/ }),
+      ).toBeVisible({
+        timeout: 2000,
+      });
+    }).toPass({ timeout: 90_000 });
+    const seen = page.getByRole("listitem").filter({ hasText: title });
+    await expect(seen).not.toContainText(note);
+    // The image must load from storage, not only render as an element.
+    await expect
+      .poll(() =>
+        seen
+          .getByRole("img", { name: /Reference image 1/ })
+          .evaluate((img) => (img as HTMLImageElement).naturalWidth),
+      )
+      .toBeGreaterThan(0);
+  });
 });

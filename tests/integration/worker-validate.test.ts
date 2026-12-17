@@ -11,8 +11,10 @@ import { AppError } from "@/server/services/errors";
 import {
   completeUpload,
   createUpload,
+  deleteFile,
   promoteValidatedFile,
 } from "@/server/services/files";
+import { createKit } from "@/server/services/kits";
 import { createModel } from "@/server/services/models";
 import type { Actor } from "@/server/services/types";
 import { ObjectTooLargeError } from "@/server/storage/s3";
@@ -162,6 +164,79 @@ describe("worker end to end", () => {
 });
 
 describe("validate-upload for GLB files", () => {
+  it("keeps a model hidden that an admin hid between promotion and publication", async () => {
+    const { actor, modelId } = await setup();
+    const { payload } = await upload(
+      actor,
+      modelId,
+      "glb",
+      "chair.glb",
+      fixture("chair.glb"),
+    );
+    const stagingKey = (await getFile(payload.uploadId)).storageKey;
+    let promoted = false;
+    let hidden = false;
+    const racing = {
+      ...storage,
+      remove: async (key: string) => {
+        if (key === stagingKey) promoted = true;
+        await storage.remove(key);
+      },
+    };
+    // The publish transaction opens after the worker read the model status.
+    // The hide runs just before it, so the status read is stale.
+    const racingDb = new Proxy(ctx.db, {
+      get(target, prop) {
+        const value = Reflect.get(target, prop, target);
+        if (prop !== "transaction") {
+          return typeof value === "function" ? value.bind(target) : value;
+        }
+        return async (...args: unknown[]) => {
+          if (promoted && !hidden) {
+            hidden = true;
+            await ctx.db
+              .update(model)
+              .set({ status: "hidden" })
+              .where(eq(model.id, modelId));
+          }
+          return (value as (...a: unknown[]) => unknown).apply(target, args);
+        };
+      },
+    });
+    await validateUpload(
+      { db: racingDb, storage: racing, enqueue: noQueue() },
+      payload,
+    );
+    expect(hidden).toBe(true);
+    expect((await getModel(modelId)).status).toBe("hidden");
+  });
+
+  it("does not publish ready when the GLB is deleted after promotion", async () => {
+    const { actor, modelId } = await setup();
+    const { payload } = await upload(
+      actor,
+      modelId,
+      "glb",
+      "chair.glb",
+      fixture("chair.glb"),
+    );
+    const stagingKey = (await getFile(payload.uploadId)).storageKey;
+    // The worker removes the staging object right after promotion. The delete runs there.
+    const racing = {
+      ...storage,
+      remove: async (key: string) => {
+        if (key === stagingKey) {
+          await deleteFile(ctx.db, storage, actor, modelId, payload.uploadId);
+        }
+        await storage.remove(key);
+      },
+    };
+    const enqueue = noQueue();
+    await validateUpload({ db: ctx.db, storage: racing, enqueue }, payload);
+    expect((await getModel(modelId)).status).toBe("draft");
+    expect(enqueue).not.toHaveBeenCalled();
+  });
+
   it("promotes a valid GLB, stores hash and stats, and queues the next jobs", async () => {
     const { actor, modelId } = await setup();
     const body = fixture("chair.glb");
@@ -593,5 +668,227 @@ describe("phase 6 debt", () => {
     expect((await getModel(modelId)).thumbnailMediaId).toBe(first);
     await mk();
     expect((await getModel(modelId)).thumbnailMediaId).toBe(first);
+  });
+});
+
+type KeyUpdateMode = "throw" | "no-row" | "delete-file";
+
+/**
+ * Wraps the db so that only the update which stores the final key misbehaves.
+ * `throw` fails it, `no-row` makes it match no row, and `delete-file` lets it
+ * work and then deletes the file row, as a concurrent delete would.
+ */
+function dbWithKeyUpdate(mode: KeyUpdateMode, fileId: string): typeof ctx.db {
+  const bound = <T extends object>(target: T, name: string | symbol) => {
+    const value = Reflect.get(target, name);
+    return typeof value === "function" ? value.bind(target) : value;
+  };
+  return new Proxy(ctx.db, {
+    get(target, prop) {
+      if (prop !== "update") return bound(target, prop);
+      return (table: Parameters<typeof ctx.db.update>[0]) => {
+        const builder = ctx.db.update(table);
+        return new Proxy(builder, {
+          get(b, name) {
+            if (name !== "set") return bound(b, name);
+            return (values: Record<string, unknown>) => {
+              if (!("storageKey" in values)) return b.set(values as never);
+              if (mode === "throw") throw new Error("db down");
+              const set = b.set(values as never);
+              return new Proxy(set, {
+                get(s, setName) {
+                  if (setName !== "where") return bound(s, setName);
+                  return (cond: never) => {
+                    const where = s.where(
+                      mode === "no-row" ? eq(modelFile.id, randomUUID()) : cond,
+                    );
+                    return new Proxy(where, {
+                      get(w, whereName) {
+                        if (whereName !== "returning" || mode !== "delete-file")
+                          return bound(w, whereName);
+                        return async (...args: never[]) => {
+                          const rows = await (
+                            w.returning as (...a: never[]) => Promise<unknown[]>
+                          )(...args);
+                          await ctx.db
+                            .delete(modelFile)
+                            .where(eq(modelFile.id, fileId));
+                          return rows;
+                        };
+                      },
+                    });
+                  };
+                },
+              });
+            };
+          },
+        });
+      };
+    },
+  }) as typeof ctx.db;
+}
+
+describe("kit rebuild hook", () => {
+  it("keeps the promoted file ready with its final object when the kit queue throws", async () => {
+    const { actor, modelId } = await setup();
+    await createKit(
+      ctx.db,
+      actor,
+      { title: "Hook kit", models: [modelId] },
+      { enqueue: noQueue() },
+    );
+    const { up, payload } = await upload(
+      actor,
+      modelId,
+      "glb",
+      "cube.glb",
+      fixture("cube.glb"),
+    );
+    const enqueue = vi.fn<Enqueue>(async (name) => {
+      if (name === "build-kit-zip") throw new Error("queue down");
+    });
+    await validateUpload(deps(enqueue), payload);
+    const file = await getFile(up.uploadId);
+    expect(file.status).toBe("ready");
+    expect(file.storageKey).toBe(`models/${modelId}/${up.uploadId}.glb`);
+    expect(await storage.head(file.storageKey)).not.toBeNull();
+    expect(enqueue).toHaveBeenCalledWith(
+      "build-kit-zip",
+      { kitId: expect.any(String) },
+      expect.anything(),
+    );
+  });
+
+  it("queues the kit build only after the model is ready", async () => {
+    const { actor, modelId } = await setup();
+    await createKit(
+      ctx.db,
+      actor,
+      { title: "Late hook", models: [modelId] },
+      { enqueue: noQueue() },
+    );
+    const { payload } = await upload(
+      actor,
+      modelId,
+      "glb",
+      "cube.glb",
+      fixture("cube.glb"),
+    );
+    const seen: string[] = [];
+    const enqueue = vi.fn<Enqueue>(async (name) => {
+      if (name === "build-kit-zip") seen.push((await getModel(modelId)).status);
+    });
+    await validateUpload(deps(enqueue), payload);
+    expect(seen).toEqual(["ready"]);
+  });
+
+  it("queues no kit build when the final key update fails", async () => {
+    const { actor, modelId } = await setup();
+    await createKit(
+      ctx.db,
+      actor,
+      { title: "No hook", models: [modelId] },
+      { enqueue: noQueue() },
+    );
+    const { payload } = await upload(
+      actor,
+      modelId,
+      "glb",
+      "cube.glb",
+      fixture("cube.glb"),
+    );
+    const failingDb = dbWithKeyUpdate("throw", payload.uploadId);
+    const enqueue = noQueue();
+    await validateUpload({ db: failingDb, storage, enqueue }, payload);
+    expect(
+      enqueue.mock.calls.filter(([name]) => name === "build-kit-zip"),
+    ).toHaveLength(0);
+    expect((await getFile(payload.uploadId)).status).toBe("ready");
+  });
+
+  it("queues the kit build even when the thumbnail queue fails", async () => {
+    const { actor, modelId } = await setup();
+    await createKit(
+      ctx.db,
+      actor,
+      { title: "Thumb fail", models: [modelId] },
+      { enqueue: noQueue() },
+    );
+    const { payload } = await upload(
+      actor,
+      modelId,
+      "glb",
+      "cube.glb",
+      fixture("cube.glb"),
+    );
+    const enqueue = vi.fn<Enqueue>(async (name) => {
+      if (name === "render-thumbnail") throw new Error("queue down");
+    });
+    await expect(validateUpload(deps(enqueue), payload)).rejects.toThrow();
+    expect(enqueue).toHaveBeenCalledWith(
+      "build-kit-zip",
+      { kitId: expect.any(String) },
+      expect.anything(),
+    );
+  });
+
+  it("queues no kit build when the final key update matches no row", async () => {
+    const { actor, modelId } = await setup();
+    await createKit(
+      ctx.db,
+      actor,
+      { title: "No row", models: [modelId] },
+      { enqueue: noQueue() },
+    );
+    const { payload } = await upload(
+      actor,
+      modelId,
+      "glb",
+      "cube.glb",
+      fixture("cube.glb"),
+    );
+    const enqueue = noQueue();
+    await validateUpload(
+      { db: dbWithKeyUpdate("no-row", payload.uploadId), storage, enqueue },
+      payload,
+    );
+    expect(
+      enqueue.mock.calls.filter(([name]) => name === "build-kit-zip"),
+    ).toHaveLength(0);
+  });
+
+  it("queues no kit build when the GLB status update matches no row", async () => {
+    const { actor, modelId } = await setup();
+    await createKit(
+      ctx.db,
+      actor,
+      { title: "No publish", models: [modelId] },
+      { enqueue: noQueue() },
+    );
+    const { payload } = await upload(
+      actor,
+      modelId,
+      "glb",
+      "cube.glb",
+      fixture("cube.glb"),
+    );
+    const enqueue = noQueue();
+    await validateUpload(
+      {
+        db: dbWithKeyUpdate("delete-file", payload.uploadId),
+        storage,
+        enqueue,
+      },
+      payload,
+    );
+    expect(await getFile(payload.uploadId)).toBeUndefined();
+    expect(
+      enqueue.mock.calls.filter(([name]) => name === "build-kit-zip"),
+    ).toHaveLength(0);
+    expect(enqueue).not.toHaveBeenCalledWith(
+      "embed-model",
+      expect.anything(),
+      expect.anything(),
+    );
   });
 });

@@ -1,5 +1,24 @@
 import { expect, test } from "@playwright/test";
+import pg from "pg";
+import { loadTestEnv } from "../../env-test";
 import { loginAs } from "./helpers";
+
+async function query<T extends pg.QueryResultRow>(
+  text: string,
+  values: unknown[] = [],
+): Promise<T[]> {
+  const client = new pg.Client({
+    connectionString: loadTestEnv().DATABASE_URL,
+  });
+  await client.connect();
+  try {
+    return (await client.query<T>(text, values)).rows;
+  } finally {
+    await client.end();
+  }
+}
+
+const READER = "snippet-reader@example.test";
 
 const SEEDED_CATEGORIES = [
   "Character",
@@ -168,5 +187,34 @@ test.describe("browse pages", () => {
     await expect(link).toBeFocused();
     const shadow = await link.evaluate((el) => getComputedStyle(el).boxShadow);
     expect(shadow).not.toBe("none");
+  });
+
+  // Public models of this test would push the demo models off the home page.
+  test.afterAll(async () => {
+    await query(
+      'update model set deleted_at = now() where deleted_at is null and owner_id in (select id from "user" where email = $1)',
+      [READER],
+    );
+  });
+
+  test("search for dron shows a highlighted snippet", async ({ page }) => {
+    const stamp = Date.now();
+    await loginAs(page, { email: READER, name: "Snippet Reader" });
+    const [owner] = await query<{ id: string }>(
+      'select id from "user" where email = $1',
+      [READER],
+    );
+    await query(
+      "insert into model (slug, owner_id, title, description, status, visibility) values ($1, $2, $3, $4, 'ready', 'public')",
+      [
+        `dron-${stamp}`,
+        owner.id,
+        `Folding frame ${stamp}`,
+        "A small drone with four rotors and folding arms.",
+      ],
+    );
+    await page.goto("/search?q=dron");
+    const mark = page.getByTestId("search-snippet").locator("mark").first();
+    await expect(mark).toHaveText(/^dron/i);
   });
 });

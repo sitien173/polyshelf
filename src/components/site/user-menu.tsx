@@ -99,6 +99,15 @@ export function UserMenu({ user }: { user: MenuUser | null }) {
           <DropdownMenuItem render={<Link href="/dashboard" />}>
             My models
           </DropdownMenuItem>
+          <DropdownMenuItem render={<Link href="/collections" />}>
+            My collections
+          </DropdownMenuItem>
+          <DropdownMenuItem render={<Link href="/kits" />}>
+            Kits
+          </DropdownMenuItem>
+          <DropdownMenuItem render={<Link href="/requests" />}>
+            Requests
+          </DropdownMenuItem>
           {user.isAdmin ? (
             <DropdownMenuItem render={<Link href="/admin" />}>
               Admin

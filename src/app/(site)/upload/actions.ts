@@ -3,6 +3,7 @@
 import type { ZodType } from "zod";
 import { getWebActor } from "@/server/auth/actor";
 import { getDb } from "@/server/db/client";
+import { errorSummary, logger } from "@/server/observability/logger";
 import { enqueue } from "@/server/queue/boss";
 import { AppError, type AppErrorCode } from "@/server/services/errors";
 import {
@@ -34,7 +35,7 @@ async function run<T>(
     if (error instanceof AppError) {
       return { ok: false, code: error.code, message: error.message };
     }
-    console.error(error);
+    logger.error({ err: errorSummary(error) }, "server action failed");
     return {
       ok: false,
       code: "internal",

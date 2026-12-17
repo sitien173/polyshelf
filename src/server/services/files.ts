@@ -1,21 +1,31 @@
 import { randomUUID } from "node:crypto";
-import { and, eq, gt, ne, sql } from "drizzle-orm";
+import { and, eq, gt, inArray, like, ne, sql } from "drizzle-orm";
 import { getEnv } from "@/lib/env";
 import { checkRateLimit } from "../auth/rate-limit";
-import type { Db } from "../db/client";
+import type { Db, Tx } from "../db/client";
 import {
   auditLog,
   downloadEvent,
   model,
   modelFile,
   modelMedia,
+  modelRequest,
+  requestMedia,
 } from "../db/schema";
-import type { Enqueue } from "../queue/boss";
+import { errorSummary, logger } from "../observability/logger";
+import { type Enqueue, enqueue } from "../queue/boss";
 import type { Storage } from "../storage/s3";
 import { audit } from "./audit";
 import { AppError } from "./errors";
-import { loadManagedModel } from "./models";
-import type { CreateUploadInput } from "./schemas";
+import { enqueueKitRebuilds } from "./kits";
+import { assertCanWrite, loadManagedModel, loadOwnedModel } from "./models";
+import { createRequest, getRequest, type ModelRequest } from "./requests";
+import type {
+  CreateRequestInput,
+  CreateUploadInput,
+  RequestImageInput,
+  UpdateRequestInput,
+} from "./schemas";
 import type { Actor } from "./types";
 
 const PUT_SECONDS = 900;
@@ -210,7 +220,10 @@ async function assertStorageRoom(
   replacingFileId: string | null,
 ): Promise<void> {
   const total = (
-    column: typeof modelFile.sizeBytes | typeof modelMedia.sizeBytes,
+    column:
+      | typeof modelFile.sizeBytes
+      | typeof modelMedia.sizeBytes
+      | typeof requestMedia.sizeBytes,
   ) => sql<number>`coalesce(sum(${column}), 0)::bigint`.mapWith(Number);
   const [files] = await db
     .select({ used: total(modelFile.sizeBytes) })
@@ -228,7 +241,20 @@ async function assertStorageRoom(
     .from(modelMedia)
     .innerJoin(model, eq(model.id, modelMedia.modelId))
     .where(and(eq(model.ownerId, userId), ne(modelMedia.status, "rejected")));
-  if (files.used + media.used + addBytes > getEnv().USER_STORAGE_CAP_BYTES) {
+  const [requestImages] = await db
+    .select({ used: total(requestMedia.sizeBytes) })
+    .from(requestMedia)
+    .innerJoin(modelRequest, eq(modelRequest.id, requestMedia.requestId))
+    .where(
+      and(
+        eq(modelRequest.requesterId, userId),
+        ne(requestMedia.status, "rejected"),
+      ),
+    );
+  if (
+    files.used + media.used + requestImages.used + addBytes >
+    getEnv().USER_STORAGE_CAP_BYTES
+  ) {
     throw new AppError("payload_too_large", "Storage limit reached");
   }
 }
@@ -284,38 +310,63 @@ export async function completeUpload(
     throw new AppError("payload_too_large", "The uploaded file is too large");
   }
 
-  if (media) {
-    await db
-      .update(modelMedia)
-      .set({ sizeBytes: head.size })
-      .where(eq(modelMedia.id, media.id));
-  }
-  if (file) {
-    await db
-      .update(modelFile)
-      .set({ sizeBytes: head.size })
-      .where(eq(modelFile.id, file.id));
-    if (file.kind === "glb" && current.status !== "hidden") {
-      // A model with a ready GLB stays ready while a replacement validates.
-      const [readyGlb] = await db
-        .select({ id: modelFile.id })
-        .from(modelFile)
+  // The model lock is the one that `deleteFile` takes. The upload row is read
+  // again under it, so a delete in between ends the call before any change.
+  await db.transaction(async (tx) => {
+    await tx
+      .select({ id: model.id })
+      .from(model)
+      .where(eq(model.id, current.id))
+      .for("update");
+    if (media) {
+      const [updated] = await tx
+        .update(modelMedia)
+        .set({ sizeBytes: head.size })
         .where(
           and(
-            eq(modelFile.modelId, current.id),
-            eq(modelFile.kind, "glb"),
-            eq(modelFile.status, "ready"),
+            eq(modelMedia.id, media.id),
+            eq(modelMedia.modelId, current.id),
+            eq(modelMedia.status, "pending"),
           ),
-        );
-      if (!readyGlb) {
-        await db
-          .update(model)
-          .set({ status: "processing" })
-          .where(eq(model.id, current.id));
+        )
+        .returning({ id: modelMedia.id });
+      if (!updated) throw new AppError("not_found", "Upload not found");
+    }
+    if (file) {
+      const [updated] = await tx
+        .update(modelFile)
+        .set({ sizeBytes: head.size })
+        .where(
+          and(
+            eq(modelFile.id, file.id),
+            eq(modelFile.modelId, current.id),
+            eq(modelFile.status, "pending"),
+          ),
+        )
+        .returning({ id: modelFile.id });
+      if (!updated) throw new AppError("not_found", "Upload not found");
+      if (file.kind === "glb") {
+        // A model with a ready GLB stays ready while a replacement validates.
+        const [readyGlb] = await tx
+          .select({ id: modelFile.id })
+          .from(modelFile)
+          .where(
+            and(
+              eq(modelFile.modelId, current.id),
+              eq(modelFile.kind, "glb"),
+              eq(modelFile.status, "ready"),
+            ),
+          );
+        if (!readyGlb) {
+          await tx
+            .update(model)
+            .set({ status: "processing" })
+            .where(and(eq(model.id, current.id), ne(model.status, "hidden")));
+        }
       }
     }
-  }
-  await audit(db, actor, "upload.complete", "upload", uploadId);
+    await audit(tx, actor, "upload.complete", "upload", uploadId);
+  });
   await deps.enqueue(
     "validate-upload",
     { modelId: current.id, uploadId, target },
@@ -331,13 +382,16 @@ export async function completeUpload(
  * events of the old row move to the new row, so the history stays. When
  * `expectedStorageKey` is given, the row must still be pending with that key,
  * else the call throws `conflict`.
+ * With `deps`, it queues the kit rebuilds after the commit. The worker passes none,
+ * because its final key and the model status change after this call.
  */
 export async function promoteValidatedFile(
   db: Db,
   fileId: string,
   expectedStorageKey?: string,
+  deps?: { enqueue: Enqueue },
 ): Promise<{ replacedStorageKey: string | null }> {
-  return db.transaction(async (tx) => {
+  const promoted = await db.transaction(async (tx) => {
     const [file] = await tx
       .select()
       .from(modelFile)
@@ -384,8 +438,13 @@ export async function promoteValidatedFile(
     if (!claimed) {
       throw new AppError("conflict", "The file changed during validation");
     }
-    return { replacedStorageKey: old?.storageKey ?? null };
+    return {
+      modelId: file.modelId,
+      replacedStorageKey: old?.storageKey ?? null,
+    };
   });
+  if (deps) await enqueueKitRebuilds(db, deps.enqueue, promoted.modelId);
+  return { replacedStorageKey: promoted.replacedStorageKey };
 }
 
 export type UploadStatus = {
@@ -395,14 +454,14 @@ export type UploadStatus = {
   validationReport: unknown;
 };
 
-/** Reads the state of one upload for the owner or an admin. It returns no storage key. */
+/** Reads the state of one upload for the owner or an admin, with any key permission. It returns no storage key. */
 export async function getUploadStatus(
   db: Db,
   actor: Actor,
   modelIdOrSlug: string,
   uploadId: string,
 ): Promise<UploadStatus> {
-  const current = await loadManagedModel(db, actor, modelIdOrSlug);
+  const current = await loadOwnedModel(db, actor, modelIdOrSlug);
   if (!UUID.test(uploadId)) throw new AppError("not_found", "Upload not found");
   const [file] = await db
     .select({
@@ -421,4 +480,432 @@ export async function getUploadStatus(
     );
   if (!media) throw new AppError("not_found", "Upload not found");
   return { ...media, kind: "image", validationReport: null };
+}
+
+/** Removes an object after the database change committed. A failure is logged, not thrown. */
+async function removeObject(storage: Storage, key: string): Promise<void> {
+  try {
+    await storage.remove(key);
+  } catch (err) {
+    logger.error({ err: errorSummary(err) }, "object removal failed");
+  }
+}
+
+/**
+ * Deletes a file row of a model the actor manages. If it was the last ready
+ * GLB of a ready model, the model returns to draft. The object goes after commit.
+ */
+export async function deleteFile(
+  db: Db,
+  storage: Storage,
+  actor: Actor,
+  idOrSlug: string,
+  fileId: string,
+  deps: { enqueue: Enqueue } = { enqueue },
+): Promise<void> {
+  const current = await loadManagedModel(db, actor, idOrSlug);
+  checkRateLimit("ownerWrite", actor.userId);
+  if (actor.apiKeyId) checkRateLimit("ownerWrite", `key:${actor.apiKeyId}`);
+  if (!UUID.test(fileId)) throw new AppError("not_found", "File not found");
+  const storageKey = await db.transaction(async (tx) => {
+    // The row lock keeps the ready GLB check exact against a concurrent promote.
+    await tx
+      .select({ id: model.id })
+      .from(model)
+      .where(eq(model.id, current.id))
+      .for("update");
+    const [file] = await tx
+      .delete(modelFile)
+      .where(and(eq(modelFile.id, fileId), eq(modelFile.modelId, current.id)))
+      .returning();
+    if (!file) throw new AppError("not_found", "File not found");
+    if (file.kind === "glb") {
+      // A model without a ready GLB cannot stay ready or processing. A hidden one stays hidden.
+      const [otherReady] = await tx
+        .select({ id: modelFile.id })
+        .from(modelFile)
+        .where(
+          and(
+            eq(modelFile.modelId, current.id),
+            eq(modelFile.kind, "glb"),
+            eq(modelFile.status, "ready"),
+          ),
+        );
+      if (!otherReady) {
+        await tx
+          .update(model)
+          .set({ status: "draft", updatedAt: new Date() })
+          .where(
+            and(
+              eq(model.id, current.id),
+              inArray(model.status, ["ready", "processing"]),
+            ),
+          );
+      }
+    }
+    await audit(tx, actor, "file.delete", "file", file.id);
+    return file.storageKey;
+  });
+  await removeObject(storage, storageKey);
+  await enqueueKitRebuilds(db, deps.enqueue, current.id);
+}
+
+/** Deletes a media row of a model the actor manages. It clears the thumbnail when needed. */
+export async function deleteMedia(
+  db: Db,
+  storage: Storage,
+  actor: Actor,
+  idOrSlug: string,
+  mediaId: string,
+): Promise<void> {
+  const current = await loadManagedModel(db, actor, idOrSlug);
+  checkRateLimit("ownerWrite", actor.userId);
+  if (actor.apiKeyId) checkRateLimit("ownerWrite", `key:${actor.apiKeyId}`);
+  if (!UUID.test(mediaId)) throw new AppError("not_found", "Media not found");
+  const storageKey = await db.transaction(async (tx) => {
+    // The model lock orders this delete against `setThumbnail`.
+    await tx
+      .select({ id: model.id })
+      .from(model)
+      .where(eq(model.id, current.id))
+      .for("update");
+    const [media] = await tx
+      .delete(modelMedia)
+      .where(
+        and(eq(modelMedia.id, mediaId), eq(modelMedia.modelId, current.id)),
+      )
+      .returning();
+    if (!media) throw new AppError("not_found", "Media not found");
+    await tx
+      .update(model)
+      .set({ thumbnailMediaId: null, updatedAt: new Date() })
+      .where(
+        and(eq(model.id, current.id), eq(model.thumbnailMediaId, media.id)),
+      );
+    await audit(tx, actor, "media.delete", "media", media.id);
+    return media.storageKey;
+  });
+  await removeObject(storage, storageKey);
+}
+
+const MAX_REQUEST_IMAGES = 5;
+
+type PendingUpload = { uploadId: string; key: string; contentType: string };
+type RequestUpload = { uploadId: string; url: string; expiresAt: string };
+
+/** Checks name, type, and size of each image. It runs before any lock or row. */
+function checkRequestImages(files: RequestImageInput[]): void {
+  for (const file of files) {
+    const filename = safeFilename(file.filename);
+    const extension = filename.slice(filename.lastIndexOf(".") + 1);
+    if (!EXTENSIONS.image.includes(extension.toLowerCase())) {
+      throw new AppError(
+        "invalid_input",
+        `An image needs a .${EXTENSIONS.image.join(" or .")} filename`,
+      );
+    }
+    if (!/^image\/(png|jpeg|webp)$/.test(file.contentType)) {
+      throw new AppError("invalid_input", "Images must be PNG, JPEG, or WebP");
+    }
+    if (file.sizeBytes > sizeCap("image")) {
+      throw new AppError(
+        "payload_too_large",
+        "The file is larger than the limit",
+      );
+    }
+  }
+}
+
+/**
+ * Takes the locks of a request in one fixed order: the user lock, the request
+ * lock, then the row lock. Every request write path calls it before any update,
+ * so two paths cannot wait on each other. It returns the locked open request.
+ */
+async function lockRequest(
+  tx: Tx,
+  actor: Actor,
+  requestId: string,
+): Promise<ModelRequest> {
+  if (!UUID.test(requestId))
+    throw new AppError("not_found", "Request not found");
+  // The user lock keeps the daily count exact. The request lock keeps the image count exact.
+  await tx.execute(
+    sql`select pg_advisory_xact_lock(hashtext(${`upload:${actor.userId}`}))`,
+  );
+  await tx.execute(
+    sql`select pg_advisory_xact_lock(hashtext(${`request-media:${requestId}`}))`,
+  );
+  const [request] = await tx
+    .select()
+    .from(modelRequest)
+    .where(eq(modelRequest.id, requestId))
+    .for("update");
+  if (!request) throw new AppError("not_found", "Request not found");
+  if (request.requesterId !== actor.userId) {
+    throw new AppError("forbidden", "Only the requester can do this");
+  }
+  if (request.status !== "open") {
+    throw new AppError("conflict", "Request is not open");
+  }
+  return request;
+}
+
+/**
+ * Adds pending image rows to a locked request. The count check makes the cap of
+ * 5 hold for concurrent calls. A failed check throws before any row exists.
+ */
+async function reserveRequestImages(
+  tx: Tx,
+  actor: Actor,
+  request: ModelRequest,
+  files: RequestImageInput[],
+): Promise<PendingUpload[]> {
+  checkRequestImages(files);
+  checkRateLimit("requestUpload", actor.userId);
+  if (actor.apiKeyId) checkRateLimit("requestUpload", `key:${actor.apiKeyId}`);
+  const requestId = request.id;
+  const env = getEnv();
+
+  const [{ count: existing }] = await tx
+    .select({ count: sql<number>`count(*)::int` })
+    .from(requestMedia)
+    .where(
+      and(
+        eq(requestMedia.requestId, requestId),
+        ne(requestMedia.status, "rejected"),
+      ),
+    );
+  if (existing + files.length > MAX_REQUEST_IMAGES) {
+    throw new AppError(
+      "invalid_input",
+      `A request holds at most ${MAX_REQUEST_IMAGES} images`,
+    );
+  }
+  const [{ count: recent }] = await tx
+    .select({ count: sql<number>`count(*)::int` })
+    .from(auditLog)
+    .where(
+      and(
+        eq(auditLog.actorUserId, actor.userId),
+        eq(auditLog.action, "upload.create"),
+        gt(auditLog.createdAt, new Date(Date.now() - DAY_MS)),
+      ),
+    );
+  if (recent + files.length > env.USER_DAILY_UPLOADS) {
+    throw new AppError("rate_limited", "Daily upload limit reached");
+  }
+  await assertStorageRoom(
+    tx,
+    actor.userId,
+    files.reduce((sum, f) => sum + f.sizeBytes, 0),
+    null,
+  );
+
+  const pending: PendingUpload[] = [];
+  for (const [i, file] of files.entries()) {
+    const id = randomUUID();
+    const key = `staging/requests/${requestId}/${id}/${safeFilename(file.filename)}`;
+    await tx.insert(requestMedia).values({
+      id,
+      requestId,
+      storageKey: key,
+      sizeBytes: file.sizeBytes,
+      sort: existing + i,
+      status: "pending",
+    });
+    await audit(tx, actor, "upload.create", "upload", id);
+    pending.push({ uploadId: id, key, contentType: file.contentType });
+  }
+  return pending;
+}
+
+/** Signs the PUT URLs. It is a local computation, so it runs inside the transaction. */
+async function presignRequestUploads(
+  storage: Storage,
+  pending: PendingUpload[],
+): Promise<RequestUpload[]> {
+  const expiresAt = new Date(Date.now() + PUT_SECONDS * 1000).toISOString();
+  return Promise.all(
+    pending.map(async (p) => ({
+      uploadId: p.uploadId,
+      url: await storage.presignPut(p.key, p.contentType, PUT_SECONDS),
+      expiresAt,
+    })),
+  );
+}
+
+/** Reserves images on a locked request and signs them. A failure rolls back the transaction. */
+async function reserveAndPresign(
+  tx: Tx,
+  storage: Storage,
+  actor: Actor,
+  request: ModelRequest,
+  files: RequestImageInput[],
+): Promise<RequestUpload[]> {
+  if (files.length === 0) return [];
+  const pending = await reserveRequestImages(tx, actor, request, files);
+  return presignRequestUploads(storage, pending);
+}
+
+export async function createRequestUpload(
+  db: Db,
+  storage: Storage,
+  actor: Actor,
+  requestId: string,
+  file: RequestImageInput,
+): Promise<RequestUpload> {
+  assertCanWrite(actor);
+  checkRequestImages([file]);
+  return db.transaction(async (tx) => {
+    const request = await lockRequest(tx, actor, requestId);
+    return (await reserveAndPresign(tx, storage, actor, request, [file]))[0];
+  });
+}
+
+/** Creates a request, its image rows, and their URLs in one transaction. */
+export async function createRequestWithImages(
+  db: Db,
+  storage: Storage,
+  actor: Actor,
+  input: CreateRequestInput,
+): Promise<{ request: ModelRequest; uploads: RequestUpload[] }> {
+  assertCanWrite(actor);
+  const { images = [], ...fields } = input;
+  checkRequestImages(images);
+  if (images.length === 0) {
+    return { request: await createRequest(db, actor, fields), uploads: [] };
+  }
+  return db.transaction(async (tx) => {
+    const request = await createRequest(tx, actor, fields);
+    const locked = await lockRequest(tx, actor, request.id);
+    return {
+      request,
+      uploads: await reserveAndPresign(tx, storage, actor, locked, images),
+    };
+  });
+}
+
+/** Applies the text changes to a locked request and audits them without the note. */
+async function applyRequestText(
+  tx: Tx,
+  actor: Actor,
+  current: ModelRequest,
+  input: Omit<UpdateRequestInput, "images">,
+): Promise<ModelRequest> {
+  const title = input.title?.trim();
+  if (input.title !== undefined && !title) {
+    throw new AppError("invalid_input", "A title is required");
+  }
+  const changes = {
+    ...(title ? { title } : {}),
+    ...(input.prompt !== undefined ? { prompt: input.prompt } : {}),
+    ...(input.note !== undefined ? { note: input.note } : {}),
+  };
+  if (Object.keys(changes).length === 0) return current;
+  const [updated] = await tx
+    .update(modelRequest)
+    .set(changes)
+    .where(eq(modelRequest.id, current.id))
+    .returning();
+  await audit(tx, actor, "request.update", "request", current.id);
+  return updated;
+}
+
+/**
+ * Edits the text and adds images of an open request of the actor, in one
+ * transaction. A failed check changes nothing. Only the requester can call it.
+ */
+export async function updateRequest(
+  db: Db,
+  storage: Storage,
+  actor: Actor,
+  id: string,
+  input: UpdateRequestInput,
+): Promise<{ request: ModelRequest; uploads: RequestUpload[] }> {
+  assertCanWrite(actor);
+  checkRateLimit("requestUpdate", actor.userId);
+  if (actor.apiKeyId) checkRateLimit("requestUpdate", `key:${actor.apiKeyId}`);
+  const { images = [], ...fields } = input;
+  checkRequestImages(images);
+  return db.transaction(async (tx) => {
+    const current = await lockRequest(tx, actor, id);
+    const request = await applyRequestText(tx, actor, current, fields);
+    return {
+      request,
+      uploads: await reserveAndPresign(tx, storage, actor, current, images),
+    };
+  });
+}
+
+/** Starts validation of a request image after the client sent the file. */
+export async function completeRequestUpload(
+  db: Db,
+  actor: Actor,
+  requestId: string,
+  uploadId: string,
+  enqueue: Enqueue,
+): Promise<UploadStatus> {
+  assertCanWrite(actor);
+  const request = await getRequest(db, requestId);
+  if (request.requesterId !== actor.userId) {
+    throw new AppError("forbidden", "Only the requester can do this");
+  }
+  if (!UUID.test(uploadId)) throw new AppError("not_found", "Upload not found");
+  const [row] = await db
+    .select()
+    .from(requestMedia)
+    .where(
+      and(
+        eq(requestMedia.id, uploadId),
+        eq(requestMedia.requestId, request.id),
+      ),
+    );
+  if (!row) throw new AppError("not_found", "Upload not found");
+  if (row.status !== "pending" || !row.storageKey.startsWith("staging/")) {
+    throw new AppError("conflict", "This upload is already complete");
+  }
+  if (request.status !== "open") {
+    throw new AppError("conflict", "Request is not open");
+  }
+  // A pending row may be completed again, claimed or not, so a retry recovers
+  // from a failed enqueue. The UPDATE renews the claim. Cleanup deletes with the
+  // same row lock, so either the claim or the expiry wins, never both. The audit
+  // row commits with the claim. A duplicate validation is safe, because each
+  // attempt writes its own object key.
+  const claimed = await db.transaction(async (tx) => {
+    const [row] = await tx
+      .update(requestMedia)
+      .set({ completedAt: new Date() })
+      .where(
+        and(
+          eq(requestMedia.id, uploadId),
+          eq(requestMedia.requestId, request.id),
+          eq(requestMedia.status, "pending"),
+          like(requestMedia.storageKey, "staging/%"),
+        ),
+      )
+      .returning({ id: requestMedia.id });
+    if (row) await audit(tx, actor, "upload.complete", "upload", uploadId);
+    return Boolean(row);
+  });
+  if (!claimed) {
+    const [still] = await db
+      .select({ id: requestMedia.id })
+      .from(requestMedia)
+      .where(eq(requestMedia.id, uploadId));
+    throw still
+      ? new AppError("conflict", "This upload is already complete")
+      : new AppError("not_found", "Upload not found");
+  }
+  await enqueue(
+    "validate-upload",
+    { requestId: request.id, uploadId, target: "request_media" },
+    { singletonKey: uploadId },
+  );
+  return {
+    status: "pending",
+    kind: "image",
+    role: null,
+    validationReport: null,
+  };
 }

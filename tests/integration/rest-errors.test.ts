@@ -81,17 +81,23 @@ describe("errorResponse", () => {
 });
 
 describe("apiRoute", () => {
-  const echo = apiRoute<{ id: string }>({ auth: "public" }, async (c) => ({
-    actor: c.actor?.userId ?? null,
-    id: c.params.id,
-  }));
+  const echo = apiRoute<{ id: string }>(
+    { auth: "public", route: "/test" },
+    async (c) => ({
+      actor: c.actor?.userId ?? null,
+      id: c.params.id,
+    }),
+  );
   const write = apiRoute<Record<string, never>>(
-    { auth: "write" },
+    { auth: "write", route: "/test" },
     async (c) => ({ userId: c.actor?.userId, channel: c.actor?.channel }),
   );
-  const read = apiRoute<Record<string, never>>({ auth: "read" }, async () => ({
-    ok: true,
-  }));
+  const read = apiRoute<Record<string, never>>(
+    { auth: "read", route: "/test" },
+    async () => ({
+      ok: true,
+    }),
+  );
 
   it("passes resolved params and a null actor on a public route", async () => {
     const res = await call(echo, "/x", { id: "abc" });
@@ -176,7 +182,7 @@ describe("apiRoute", () => {
 
   it("returns invalid_input for a malformed JSON body", async () => {
     const parse = apiRoute<Record<string, never>>(
-      { auth: "public" },
+      { auth: "public", route: "/test" },
       async (c) => c.req.json(),
     );
     const res = await call(parse, "/x", {}, { method: "POST", body: "{nope" });
@@ -187,7 +193,7 @@ describe("apiRoute", () => {
   it("hides the message of an unknown error", async () => {
     const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const boom = apiRoute<Record<string, never>>(
-      { auth: "public" },
+      { auth: "public", route: "/test" },
       async () => {
         throw new Error("insert into audit_log failed");
       },

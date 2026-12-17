@@ -7,13 +7,16 @@ import {
   ModelVisibility,
   ReportsTable,
 } from "@/components/admin/reports-table";
+import { SystemStatusPanels } from "@/components/admin/system-status";
 import { UsersTable } from "@/components/admin/users-table";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { getEnv } from "@/lib/env";
 import { getWebActor } from "@/server/auth/actor";
 import { getDb } from "@/server/db/client";
 import { listCategories } from "@/server/services/categories";
 import { listReports } from "@/server/services/reports";
+import { getSystemStatus } from "@/server/services/system-status";
 import { listUsers } from "@/server/services/users";
 
 export const metadata: Metadata = { title: "Admin" };
@@ -22,7 +25,7 @@ export const dynamic = "force-dynamic";
 const TAB_CLASS =
   "rounded-full px-3.5 py-1.5 text-sm text-muted-foreground outline-none transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 data-[active]:bg-accent data-[active]:text-foreground";
 
-const TABS = ["reports", "models", "users", "categories"] as const;
+const TABS = ["reports", "models", "users", "categories", "status"] as const;
 type TabName = (typeof TABS)[number];
 
 function first(value: string | string[] | undefined): string | undefined {
@@ -43,7 +46,8 @@ export default async function AdminPage({
   const cursor = first(params.cursor);
   const db = getDb();
 
-  const [reports, users, categories] = await Promise.all([
+  const env = getEnv();
+  const [reports, users, categories, status] = await Promise.all([
     listReports(db, actor, {
       status: "open",
       cursor: tab === "reports" ? cursor : undefined,
@@ -53,6 +57,12 @@ export default async function AdminPage({
       cursor: tab === "users" ? cursor : undefined,
     }),
     listCategories(db),
+    // Tabs switch on the client, so the status data loads with the page.
+    getSystemStatus(db, actor, {
+      fetch,
+      lokiUrl: env.LOKI_URL,
+      prometheusUrl: env.PROMETHEUS_URL,
+    }),
   ]);
 
   return (
@@ -71,6 +81,9 @@ export default async function AdminPage({
           </Tabs.Tab>
           <Tabs.Tab value="categories" className={TAB_CLASS}>
             Categories
+          </Tabs.Tab>
+          <Tabs.Tab value="status" className={TAB_CLASS}>
+            Status
           </Tabs.Tab>
         </Tabs.List>
         <Tabs.Panel value="reports" className="flex flex-col gap-3">
@@ -135,6 +148,9 @@ export default async function AdminPage({
               modelCount: c.modelCount,
             }))}
           />
+        </Tabs.Panel>
+        <Tabs.Panel value="status">
+          <SystemStatusPanels status={status} />
         </Tabs.Panel>
       </Tabs.Root>
     </div>

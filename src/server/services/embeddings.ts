@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { errorSummary, logger } from "@/server/observability/logger";
+import { metrics } from "@/server/observability/metrics";
 
 export const EMBED_MODEL = "voyage-4";
 export const EMBED_DIM = 1024;
@@ -47,45 +49,63 @@ export async function embedTexts(
 ): Promise<number[][]> {
   const key = apiKey();
   if (!key) throw new Error("VOYAGE_API_KEY is not set");
-  const response = await fetch(ENDPOINT, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${key}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      input: texts,
-      model: EMBED_MODEL,
-      input_type: inputType,
-      output_dimension: EMBED_DIM,
-    }),
-    signal: AbortSignal.timeout(opts.timeoutMs ?? DEFAULT_TIMEOUT_MS),
-  });
-  if (!response.ok) {
-    throw new Error(`Voyage AI request failed with status ${response.status}`);
+  const end = metrics.voyageDuration.startTimer({ kind: inputType });
+  try {
+    const response = await fetch(ENDPOINT, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${key}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        input: texts,
+        model: EMBED_MODEL,
+        input_type: inputType,
+        output_dimension: EMBED_DIM,
+      }),
+      signal: AbortSignal.timeout(opts.timeoutMs ?? DEFAULT_TIMEOUT_MS),
+    });
+    if (!response.ok) {
+      throw new Error(
+        `Voyage AI request failed with status ${response.status}`,
+      );
+    }
+    const body = (await response.json()) as {
+      data?: { embedding: number[]; index: number }[];
+    };
+    const data = [...(body.data ?? [])].sort((a, b) => a.index - b.index);
+    if (
+      data.length !== texts.length ||
+      data.some((d) => d.embedding?.length !== EMBED_DIM)
+    ) {
+      throw new Error("Voyage AI returned an unexpected embedding shape");
+    }
+    metrics.voyageCalls.inc({ kind: inputType, outcome: "ok" });
+    return data.map((d) => d.embedding);
+  } catch (error) {
+    metrics.voyageCalls.inc({ kind: inputType, outcome: "error" });
+    throw error;
+  } finally {
+    end();
   }
-  const body = (await response.json()) as {
-    data?: { embedding: number[]; index: number }[];
-  };
-  const data = [...(body.data ?? [])].sort((a, b) => a.index - b.index);
-  if (
-    data.length !== texts.length ||
-    data.some((d) => d.embedding?.length !== EMBED_DIM)
-  ) {
-    throw new Error("Voyage AI returned an unexpected embedding shape");
-  }
-  return data.map((d) => d.embedding);
 }
 
 // A Map iterates in insertion order, so the first key is the least recently used.
 const cache = new Map<string, number[]>();
-let failures = 0;
-let openUntil = 0;
+
+// Next.js builds each entry as its own bundle, so a module variable has one copy for each bundle.
+// The breaker lives on globalThis, so the metrics scrape in any bundle reads the same state.
+const breakerKey = Symbol.for("polyshelf.voyageBreaker");
+const g = globalThis as {
+  [breakerKey]?: { failures: number; openUntil: number };
+};
+g[breakerKey] ??= { failures: 0, openUntil: 0 };
+const breaker = g[breakerKey];
 
 export function resetEmbeddingState(): void {
   cache.clear();
-  failures = 0;
-  openUntil = 0;
+  breaker.failures = 0;
+  breaker.openUntil = 0;
 }
 
 function normalizeQuery(query: string): string {
@@ -105,12 +125,12 @@ export async function getQueryEmbedding(
     cache.set(text, hit);
     return hit;
   }
-  if (Date.now() < openUntil) return null;
+  if (Date.now() < breaker.openUntil) return null;
   try {
     const [vector] = await embedTexts([text], "query", {
       timeoutMs: QUERY_TIMEOUT_MS,
     });
-    failures = 0;
+    breaker.failures = 0;
     cache.set(text, vector);
     if (cache.size > CACHE_SIZE) {
       const oldest = cache.keys().next().value;
@@ -118,12 +138,12 @@ export async function getQueryEmbedding(
     }
     return vector;
   } catch (error) {
-    failures++;
-    if (failures >= BREAKER_FAILURES) {
-      openUntil = Date.now() + BREAKER_OPEN_MS;
-      failures = 0;
+    breaker.failures++;
+    if (breaker.failures >= BREAKER_FAILURES) {
+      breaker.openUntil = Date.now() + BREAKER_OPEN_MS;
+      breaker.failures = 0;
     }
-    console.error("query embedding failed:", (error as Error).name);
+    logger.error({ err: errorSummary(error) }, "query embedding failed");
     return null;
   }
 }
