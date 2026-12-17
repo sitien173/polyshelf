@@ -13,7 +13,7 @@
     "start": "mkdir -p .next/standalone/.next && cp -r .next/static .next/standalone/.next/ && if [ -d public ]; then cp -r public .next/standalone/; fi && node .next/standalone/server.js",
     "lint": "biome check .",
     "format": "biome format --write .",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "next typegen && tsc --noEmit",
     "test": "vitest run --project unit",
     "test:integration": "PLAYWRIGHT_BROWSERS_PATH=0 vitest run --project integration --passWithNoTests",
     "test:e2e": "PLAYWRIGHT_BROWSERS_PATH=0 playwright test",
