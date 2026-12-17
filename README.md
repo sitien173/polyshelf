@@ -120,6 +120,26 @@ The MCP server uses Streamable HTTP at `https://<APP_DOMAIN>/api/mcp`. It accept
 
 The `/docs` page lists the REST overview, the OpenAPI document at `/api/v1/openapi.json`, and the 15 MCP tools. Do not put a real key in a file that you commit.
 
+## Continuous deployment
+
+The workflow `.github/workflows/ci.yml` runs lint, typecheck, unit, integration, and e2e tests on every pull request and on every push to `main`. After the tests pass on `main`, the `deploy` job connects to the server with SSH and passes the commit SHA.
+
+The deploy key can run only `/usr/local/sbin/polyshelf-deploy`, which is a copy of `scripts/deploy.sh`. The script fast-forwards `/opt/polyshelf` to that commit, builds the image, and waits until the services are healthy. The workflow cannot change the server in any other way.
+
+Set up the server once:
+
+1. Install the script: `install -m 755 scripts/deploy.sh /usr/local/sbin/polyshelf-deploy`.
+2. Create a key pair: `ssh-keygen -t ed25519 -N '' -C github-actions-polyshelf-deploy -f deploy_key`.
+3. Add this line to `/root/.ssh/authorized_keys`, with the content of `deploy_key.pub` at the end:
+   `restrict,command="/usr/local/sbin/polyshelf-deploy" ssh-ed25519 AAAA... github-actions-polyshelf-deploy`
+4. In the GitHub environment `production`, which allows only the `main` branch, set these secrets:
+   - `DEPLOY_SSH_KEY`: the content of `deploy_key`.
+   - `DEPLOY_HOST`: the public IP address or name of the server.
+   - `DEPLOY_KNOWN_HOSTS`: the output of `ssh-keyscan -t ed25519 <host>`.
+5. Delete the local `deploy_key` file.
+
+If you change `scripts/deploy.sh`, install it again on the server. The deploy does not update the installed copy.
+
 ## Backup and restore
 
 The data lives in two places: the Postgres volume and the SeaweedFS volume. Back up both. A backup of only one of them is not enough to restore the library.
